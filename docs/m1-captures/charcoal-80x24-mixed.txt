@@ -1,0 +1,24 @@
+ weave  *dev:tile  +ops:one                  FIXTURE | columns / workspaces | ? 
+╭─ * dev / nvim · ╮ ╭─   dev / shell ─╮ ╭─   ops / service logs ──────────────╮ 
+│  1  use weave::l│ │~/projects/weave │ │service / api-gateway                │ 
+│  2              │ │$ cargo test     │ │window 7 | deterministic fixture     │ 
+│  3  fn main() { │ │   Compiling weav│ │------------------------------------ │ 
+│  4      let view│ │                 │ │12:00:00  INFO  request=1403  status=│ 
+│  5      view.foc│ │running layout fi│ │12:01:00  INFO  request=1404  status=│ 
+│  6  }           │ │test scrolling ..│ │12:02:00  INFO  request=1405  status=│ 
+│  7              │ │test stack ... ok│ │12:03:00  INFO  request=1406  status=│ 
+│  8  // One strip│ │                 │ │12:04:00  INFO  request=1407  status=│ 
+│~                │ │test result: ok  │ │12:05:00  INFO  request=1408  status=│ 
+│~                │ │                 │ │12:06:00  INFO  request=1409  status=│ 
+│~                │ │$ _              │ │12:07:00  INFO  request=1410  status=│ 
+│~                │ │                 │ │12:08:00  INFO  request=1411  status=│ 
+│~                │ │                 │ │12:09:00  INFO  request=1412  status=│ 
+│~                │ │                 │ │12:10:00  INFO  request=1413  status=│ 
+│~                │ │                 │ │12:11:00  INFO  request=1414  status=│ 
+│~                │ │                 │ │12:12:00  INFO  request=1415  status=│ 
+│~                │ │                 │ │12:13:00  INFO  request=1416  status=│ 
+│~                │ │                 │ │12:14:00  INFO  request=1417  status=│ 
+│~                │ │                 │ │12:15:00  INFO  request=1418  status=│ 
+│~                │ │                 │ │12:16:00  INFO  request=1419  status=│ 
+│~                │ │                 │ │12:17:00  INFO  request=1420  status=│ 
+╰─────────────────╯ ╰─────────────────╯ ╰─────────────────────────────────────╯ 

@@ -1,0 +1,19 @@
+use std::process::Command;
+
+#[test]
+fn persistent_sessions_workflows_and_failure_boundaries() {
+    let output = Command::new("python3")
+        .args([
+            "scripts/verify_release.py",
+            "--binary",
+            env!("CARGO_BIN_EXE_weave"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

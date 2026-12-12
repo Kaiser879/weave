@@ -1,0 +1,1140 @@
+use crate::{
+    config::Config,
+    layout::{self, Chrome, Layout},
+    model::*,
+    motion::Motion,
+    render::{self, Ink},
+    runtime::{Runtime, Size},
+    wire::{self, Cell, Grid, Paint},
+};
+use alacritty_terminal::term::TermMode;
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
+
+pub struct Job {
+    pub runtime: Runtime,
+    pub title: String,
+    pub closing: Option<Instant>,
+    pub size: (u16, u16),
+}
+#[derive(Clone)]
+struct Hidden {
+    workspace: WorkspaceId,
+    column: ColumnId,
+    index: usize,
+    window: Window,
+    width: Width,
+}
+pub struct Session {
+    pub id: String,
+    pub name: String,
+    pub model: Model,
+    pub jobs: BTreeMap<WindowId, Job>,
+    hidden: BTreeMap<WindowId, Hidden>,
+    pub exits: Vec<Value>,
+    pub size: (u16, u16),
+    pub revision: u64,
+    pub layout: Layout,
+    pub motion: Motion,
+    pub config: Config,
+    pub dirty: bool,
+    pub copy: Option<WindowId>,
+    pub last_frame: Option<Grid>,
+}
+impl Session {
+    pub fn new(
+        id: String,
+        name: String,
+        config: Config,
+        socket: &str,
+        cwd: Option<&str>,
+    ) -> Result<Self> {
+        valid_name(&name)?;
+        let mut model = Model::empty();
+        let layout = layout::compute(&mut model, 80, 24, Chrome::Framed, false);
+        let mut result = Self {
+            id,
+            name,
+            model,
+            jobs: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+            exits: vec![],
+            size: (80, 24),
+            revision: 0,
+            layout,
+            motion: Motion::new(config.reduced_motion),
+            config,
+            dirty: true,
+            copy: None,
+            last_frame: None,
+        };
+        result.motion.transition_duration =
+            Duration::from_millis(u64::from(result.config.motion_ms));
+        let workspace = result.create_workspace("main")?;
+        result.model.shown.push(workspace);
+        result.model.focused = Some(workspace);
+        result.model.current_mut().unwrap().width = Width::Fraction(1, 1);
+        result.spawn(workspace, &[], socket, cwd, true)?;
+        result.reflow(true)?;
+        Ok(result)
+    }
+    fn chrome(&self) -> Chrome {
+        if self.config.chrome == "minimal" {
+            Chrome::Minimal
+        } else {
+            Chrome::Framed
+        }
+    }
+    pub fn reflow(&mut self, snap: bool) -> Result<()> {
+        self.model.repair_scope();
+        self.model.validate()?;
+        let chrome = self.chrome();
+        self.layout = layout::compute(
+            &mut self.model,
+            self.size.0,
+            self.size.1,
+            chrome,
+            self.config.always_center,
+        );
+        for tile in &self.layout.tiles {
+            let rect = self.layout.chrome.content(tile.rect);
+            let size = (rect.width.max(2) as u16, rect.height.max(1) as u16);
+            if let Some(job) = self.jobs.get_mut(&tile.window) {
+                if job.size != size {
+                    job.runtime.resize(Size::new(size.1, size.0)?)?;
+                    job.size = size;
+                }
+            }
+        }
+        self.motion.retarget(&self.layout, Instant::now(), snap);
+        self.revision += 1;
+        self.dirty = true;
+        Ok(())
+    }
+    pub fn resize(&mut self, width: u16, height: u16) -> Result<()> {
+        wire::dimensions(width, height)?;
+        if self.size != (width, height) {
+            self.size = (width, height);
+            self.reflow(true)?;
+        }
+        Ok(())
+    }
+    fn create_workspace(&mut self, name: &str) -> Result<WorkspaceId> {
+        valid_name(name)?;
+        ensure!(
+            self.model.workspaces.len() < 128,
+            "workspace limit (128) reached"
+        );
+        ensure!(
+            !self.model.workspaces.iter().any(|w| w.name == name),
+            "workspace already exists"
+        );
+        let id = WorkspaceId(self.model.id());
+        self.model.workspaces.push(Workspace {
+            id,
+            name: name.into(),
+            columns: vec![],
+            focused: None,
+            width: Width::Fraction(1, 2),
+            presentation: Presentation::Tiled,
+            offset: 0,
+            center_requested: false,
+        });
+        Ok(id)
+    }
+    fn workspace(&self, target: &str) -> Result<WorkspaceId> {
+        self.model
+            .workspaces
+            .iter()
+            .find(|w| w.name == target || format!("w{}", w.id.0) == target)
+            .map(|w| w.id)
+            .context("unknown workspace")
+    }
+    fn target_window(&self, target: Option<&str>) -> Result<WindowId> {
+        match target {
+            Some(target) => {
+                let id = WindowId(
+                    target
+                        .trim_start_matches('t')
+                        .parse()
+                        .context("window must be a stable tID")?,
+                );
+                ensure!(self.jobs.contains_key(&id), "unknown window");
+                Ok(id)
+            }
+            None => self.model.focused_window().context("no focused window"),
+        }
+    }
+    fn owner(&self, id: WindowId) -> Option<WorkspaceId> {
+        self.model
+            .workspaces
+            .iter()
+            .find(|w| {
+                w.columns
+                    .iter()
+                    .any(|c| c.windows.iter().any(|t| t.id == id))
+            })
+            .map(|w| w.id)
+            .or_else(|| self.hidden.get(&id).map(|h| h.workspace))
+    }
+    fn spawn(
+        &mut self,
+        workspace: WorkspaceId,
+        args: &[String],
+        socket: &str,
+        cwd: Option<&str>,
+        follow: bool,
+    ) -> Result<WindowId> {
+        ensure!(self.jobs.len() < 128, "window limit (128) reached");
+        let previous = self.model.focused;
+        let mut candidate = self.model.clone();
+        candidate.focused = Some(workspace);
+        candidate.spawn(Fixture::Shell);
+        let id = candidate
+            .focused_window()
+            .context("spawn target disappeared")?;
+        let shell = self.config.shell.clone();
+        let (program, arguments) = if args.is_empty() {
+            (shell.as_str(), vec!["-l"])
+        } else {
+            (
+                args[0].as_str(),
+                args[1..].iter().map(String::as_str).collect(),
+            )
+        };
+        let env = vec![
+            ("WEAVE_SOCKET".into(), socket.into()),
+            ("WEAVE_SESSION".into(), self.id.clone()),
+            ("WEAVE_WINDOW".into(), id.0.to_string()),
+        ];
+        // Reserve against maximum supported width, so future resizes cannot grow history without a bound.
+        let history = self
+            .config
+            .history_lines
+            .min(self.config.history_bytes / (usize::from(wire::MAX_COLUMNS) * 128));
+        let runtime =
+            Runtime::spawn_with(program, &arguments, Size::new(24, 80)?, &env, cwd, history)?;
+        self.jobs.insert(
+            id,
+            Job {
+                runtime,
+                title: program.rsplit('/').next().unwrap_or(program).into(),
+                closing: None,
+                size: (80, 24),
+            },
+        );
+        if !follow {
+            candidate.focused = previous;
+        }
+        self.model = candidate;
+        Ok(id)
+    }
+    fn remove(&mut self, id: WindowId) -> Option<Hidden> {
+        if let Some(hidden) = self.hidden.remove(&id) {
+            return Some(hidden);
+        }
+        for ws in &mut self.model.workspaces {
+            for ci in 0..ws.columns.len() {
+                if let Some(index) = ws.columns[ci].windows.iter().position(|w| w.id == id) {
+                    let column = &mut ws.columns[ci];
+                    let hidden = Hidden {
+                        workspace: ws.id,
+                        column: column.id,
+                        index,
+                        window: column.windows.remove(index),
+                        width: column.width,
+                    };
+                    if column.windows.is_empty() {
+                        let focused = ws.focused == Some(column.id);
+                        ws.columns.remove(ci);
+                        if focused {
+                            ws.focused = ws
+                                .columns
+                                .get(ci)
+                                .or_else(|| ws.columns.last())
+                                .map(|c| c.id);
+                        }
+                    } else if column.focused == id {
+                        column.focused = column.windows[index.min(column.windows.len() - 1)].id;
+                    }
+                    return Some(hidden);
+                }
+            }
+        }
+        None
+    }
+    fn insert(&mut self, mut hidden: Hidden, workspace: WorkspaceId, restore_column: bool) {
+        hidden.workspace = workspace;
+        let column_id = if restore_column {
+            hidden.column
+        } else {
+            ColumnId(self.model.id())
+        };
+        let ws = self
+            .model
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == workspace)
+            .unwrap();
+        if restore_column {
+            if let Some(column) = ws.columns.iter_mut().find(|c| c.id == hidden.column) {
+                column.focused = hidden.window.id;
+                column
+                    .windows
+                    .insert(hidden.index.min(column.windows.len()), hidden.window);
+                ws.focused = Some(column.id);
+                return;
+            }
+        }
+        let index = ws.column_index().map_or(0, |i| i + 1);
+        ws.focused = Some(column_id);
+        ws.columns.insert(
+            index,
+            Column {
+                id: column_id,
+                focused: hidden.window.id,
+                windows: vec![hidden.window],
+                width: hidden.width,
+                saved_width: None,
+                vertical_offset: 0,
+            },
+        );
+    }
+    fn focus(&mut self, id: WindowId) -> Result<()> {
+        if let Some(hidden) = self.hidden.remove(&id) {
+            let ws = hidden.workspace;
+            self.insert(hidden, ws, true);
+        }
+        let owner = self.owner(id).context("unknown window")?;
+        if !self.model.shown.contains(&owner) {
+            self.model.shown.push(owner);
+        }
+        self.model.focused = Some(owner);
+        self.model.scope = Scope::Overview;
+        let ws = self.model.current_mut().unwrap();
+        let column = ws
+            .columns
+            .iter_mut()
+            .find(|c| c.windows.iter().any(|w| w.id == id))
+            .unwrap();
+        column.focused = id;
+        ws.focused = Some(column.id);
+        Ok(())
+    }
+    pub fn act(&mut self, action: Action, socket: &str) -> Result<()> {
+        match action {
+            Action::Spawn => {
+                let ws = self.model.focused.context("no focused workspace")?;
+                let cwd = self
+                    .model
+                    .focused_window()
+                    .and_then(|id| self.jobs.get(&id))
+                    .and_then(|j| j.runtime.pid().ok())
+                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+                    .map(|p| p.to_string_lossy().into_owned());
+                self.spawn(ws, &[], socket, cwd.as_deref(), true)?;
+            }
+            Action::Close => {
+                let id = self.model.focused_window().context("no focused window")?;
+                self.close(id, false)?;
+            }
+            _ => {
+                let count = self
+                    .model
+                    .current()
+                    .and_then(|w| w.column_index().map(|i| w.columns[i].windows.len() + 1))
+                    .unwrap_or(1) as i32;
+                let chrome = self.chrome().for_viewport(self.size.0, self.size.1);
+                let height = i32::from(self.size.1)
+                    - 1
+                    - if chrome == Chrome::Framed {
+                        count * 2
+                    } else {
+                        0
+                    };
+                self.model.apply(action, height)?;
+            }
+        }
+        self.reflow(false)
+    }
+    fn close(&mut self, id: WindowId, force: bool) -> Result<()> {
+        let job = self.jobs.get_mut(&id).context("unknown window")?;
+        job.runtime.hangup(force)?;
+        job.closing = Some(Instant::now());
+        Ok(())
+    }
+    pub fn pump(&mut self) -> Result<()> {
+        let mut exited = vec![];
+        for (id, job) in &mut self.jobs {
+            match job.runtime.pump() {
+                Ok(changed) => self.dirty |= changed,
+                Err(error) => {
+                    self.exits
+                        .push(json!({"window":format!("t{}",id.0),"error":error.to_string()}));
+                }
+            }
+            if job
+                .closing
+                .is_some_and(|time| time.elapsed() > Duration::from_secs(2))
+            {
+                job.runtime.hangup(true)?;
+            }
+            if let Some(status) = job.runtime.exited()? {
+                exited.push((*id, status));
+            }
+        }
+        for (id, status) in exited {
+            // The bounded reader queue is drained before removing the final snapshot.
+            if let Some(job) = self.jobs.get_mut(&id) {
+                let _ = job.runtime.pump();
+            }
+            self.remove(id);
+            self.jobs.remove(&id);
+            if self.copy == Some(id) {
+                self.copy = None;
+            }
+            self.exits
+                .push(json!({"window":format!("t{}",id.0),"status":status}));
+            self.reflow(false)?;
+        }
+        if self.exits.len() > 64 {
+            self.exits.drain(..self.exits.len() - 64);
+        }
+        Ok(())
+    }
+    pub fn paste(&mut self, target: WindowId, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= 65536, "paste chunk exceeds limit");
+        if let Some(job) = self.jobs.get_mut(&target) {
+            if job.closing.is_none() {
+                job.runtime.write(bytes)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn mouse(
+        &mut self,
+        target: WindowId,
+        x: u16,
+        y: u16,
+        button: u8,
+        release: bool,
+    ) -> Result<()> {
+        ensure!(button <= 127, "invalid mouse button");
+        if let Some(job) = self.jobs.get_mut(&target) {
+            if x == 0 || y == 0 || x > job.size.0 || y > job.size.1 || job.closing.is_some() {
+                return Ok(());
+            }
+            let mode = job.runtime.mode();
+            if !mode.intersects(
+                TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+            ) {
+                return Ok(());
+            }
+            if button & 32 != 0 && !mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION) {
+                return Ok(());
+            }
+            if button & 35 == 35 && !mode.contains(TermMode::MOUSE_MOTION) {
+                return Ok(());
+            }
+            let bytes = if mode.contains(TermMode::SGR_MOUSE) {
+                format!("\x1b[<{button};{x};{y}{}", if release { 'm' } else { 'M' }).into_bytes()
+            } else if x <= 223 && y <= 223 {
+                vec![
+                    27,
+                    b'[',
+                    b'M',
+                    if release { 35 } else { 32 + button },
+                    32 + x as u8,
+                    32 + y as u8,
+                ]
+            } else {
+                return Ok(());
+            };
+            job.runtime.write(&bytes)?;
+        }
+        Ok(())
+    }
+    pub fn input(&mut self, bytes: &[u8]) -> Result<()> {
+        ensure!(bytes.len() <= 65536, "input exceeds 64 KiB");
+        if self.copy.is_some() {
+            return Ok(());
+        }
+        if let Some(job) = self
+            .model
+            .focused_window()
+            .and_then(|id| self.jobs.get_mut(&id))
+        {
+            job.runtime.write(bytes)?;
+        }
+        Ok(())
+    }
+    pub fn scroll(&mut self, lines: i32) {
+        let target = self.copy.or_else(|| self.model.focused_window());
+        if let Some(id) = target {
+            if let Some(job) = self.jobs.get_mut(&id) {
+                job.runtime.scroll(lines.clamp(-10000, 10000));
+                self.copy = Some(id);
+                self.dirty = true;
+            }
+        }
+    }
+    pub fn live(&mut self) {
+        for job in self.jobs.values_mut() {
+            job.runtime.live();
+        }
+        self.copy = None;
+        self.dirty = true;
+    }
+    pub fn command(&mut self, args: &[String], origin: Option<u64>, socket: &str) -> Result<Value> {
+        let model = self.model.clone();
+        let hidden = self.hidden.clone();
+        let result = self.command_inner(args, origin, socket);
+        if result.is_err() {
+            self.model = model;
+            self.hidden = hidden;
+        }
+        result
+    }
+    fn command_inner(
+        &mut self,
+        args: &[String],
+        origin: Option<u64>,
+        socket: &str,
+    ) -> Result<Value> {
+        ensure!(
+            origin.is_none_or(|id| self.jobs.contains_key(&WindowId(id))),
+            "stale invoking window"
+        );
+        let mut args = args.to_vec();
+        let workspace_option = take_option(&mut args, "--workspace")?;
+        let window_option = take_option(&mut args, "--window")?;
+        let cwd = take_option(&mut args, "--cwd")?;
+        let destination_option = take_option(&mut args, "--to")?;
+        let column_option = take_option(&mut args, "--column")?;
+        let follow = take_flag(&mut args, "--follow");
+        let force = take_flag(&mut args, "--force");
+        let origin_ws = origin.and_then(|id| self.owner(WindowId(id)));
+        let workspace = workspace_option
+            .as_deref()
+            .map(|t| self.workspace(t))
+            .transpose()?
+            .or(origin_ws)
+            .or(self.model.focused);
+        let words: Vec<_> = args.iter().map(String::as_str).collect();
+        let mut result = json!({"ok":true});
+        match words.as_slice() {
+            ["appearance", option] => match *option {
+                "motion" => {
+                    self.config.reduced_motion = !self.config.reduced_motion;
+                    self.motion.reduced = self.config.reduced_motion;
+                }
+                "theme" => {
+                    self.config.theme = match self.config.theme.as_str() {
+                        "charcoal" => "light",
+                        "light" => "inherit",
+                        "inherit" => "ansi16",
+                        _ => "charcoal",
+                    }
+                    .into()
+                }
+                "chrome" => {
+                    self.config.chrome = if self.config.chrome == "framed" {
+                        "minimal"
+                    } else {
+                        "framed"
+                    }
+                    .into()
+                }
+                _ => bail!("unknown appearance option"),
+            },
+            ["info"] => return Ok(self.info()),
+            ["workspace", "current"] => {
+                let id = workspace.context("no current workspace")?;
+                let ws = self.model.workspace(id).unwrap();
+                return Ok(json!({"id":format!("w{}",id.0),"name":ws.name}));
+            }
+            ["window", "current"] => {
+                let id = origin
+                    .map(WindowId)
+                    .or_else(|| self.model.focused_window())
+                    .context("no current window")?;
+                ensure!(self.jobs.contains_key(&id), "stale window");
+                return Ok(
+                    json!({"id":format!("t{}",id.0),"workspace":self.owner(id).map(|id|format!("w{}",id.0))}),
+                );
+            }
+            ["workspace", "list"] => return Ok(self.info()["workspaces"].clone()),
+            ["window", "list"] => return Ok(self.info()["windows"].clone()),
+            ["exits"] => return Ok(json!(self.exits)),
+            ["workspace", "new", name] => {
+                let id = self.create_workspace(name)?;
+                result = json!({"id":format!("w{}",id.0),"name":name});
+            }
+            ["workspace", "rename", old, new] => {
+                let id = self.workspace(old)?;
+                valid_name(new)?;
+                ensure!(
+                    !self
+                        .model
+                        .workspaces
+                        .iter()
+                        .any(|w| w.id != id && w.name == *new),
+                    "workspace already exists"
+                );
+                self.model
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .unwrap()
+                    .name = (*new).into();
+            }
+            ["workspace", "show", names @ ..] => {
+                let ids: Vec<_> = names
+                    .iter()
+                    .map(|n| self.workspace(n))
+                    .collect::<Result<_>>()?;
+                let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+                ensure!(unique.len() == ids.len(), "duplicate displayed workspace");
+                self.model.shown = ids;
+                self.model.focused = self
+                    .model
+                    .focused
+                    .filter(|id| self.model.shown.contains(id))
+                    .or_else(|| self.model.shown.first().copied());
+                self.model.scope = Scope::Overview;
+            }
+            ["workspace", "hide", name] => {
+                let id = self.workspace(name)?;
+                self.model.shown.retain(|w| *w != id);
+                if self.model.focused == Some(id) {
+                    self.model.focused = self.model.shown.first().copied();
+                }
+                self.model.scope = Scope::Overview;
+            }
+            ["workspace", "focus", name] => {
+                let id = self.workspace(name)?;
+                if !self.model.shown.contains(&id) {
+                    self.model.shown.push(id);
+                }
+                self.model.focused = Some(id);
+                self.model.scope = Scope::Overview;
+            }
+            ["workspace", "present", name, mode] => {
+                let id = self.workspace(name)?;
+                let mode = match *mode {
+                    "tiled" => Presentation::Tiled,
+                    "focused" => Presentation::Focused,
+                    _ => bail!("presentation must be tiled or focused"),
+                };
+                self.model
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .unwrap()
+                    .presentation = mode;
+            }
+            ["workspace", "width", name, width] => {
+                let id = self.workspace(name)?;
+                let width = parse_width(width)?;
+                self.model
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == id)
+                    .unwrap()
+                    .width = width;
+            }
+            ["workspace", "move", name, direction] => {
+                let id = self.workspace(name)?;
+                let i = self
+                    .model
+                    .shown
+                    .iter()
+                    .position(|w| *w == id)
+                    .context("workspace is hidden")?;
+                let next = (i as i32 + direction_delta(direction)?)
+                    .clamp(0, self.model.shown.len() as i32 - 1)
+                    as usize;
+                self.model.shown.swap(i, next);
+            }
+            ["workspace", "delete", name] | ["workspace", "delete", name, "--terminate"] => {
+                let id = self.workspace(name)?;
+                let terminate = force || words.last() == Some(&"--terminate");
+                let ids: Vec<_> = self
+                    .jobs
+                    .keys()
+                    .copied()
+                    .filter(|t| self.owner(*t) == Some(id))
+                    .collect();
+                let destination = destination_option
+                    .as_deref()
+                    .map(|n| self.workspace(n))
+                    .transpose()?;
+                ensure!(destination != Some(id), "workspace cannot move to itself");
+                ensure!(
+                    ids.is_empty() || terminate || destination.is_some(),
+                    "workspace is not empty; move its windows or use --terminate"
+                );
+                for id in ids {
+                    if let Some(destination) = destination {
+                        let hidden = self.remove(id).unwrap();
+                        self.insert(hidden, destination, false);
+                    } else {
+                        self.close(id, true)?;
+                        self.remove(id);
+                        self.jobs.remove(&id);
+                    }
+                }
+                self.model.workspaces.retain(|w| w.id != id);
+                self.model.shown.retain(|w| *w != id);
+                if self.model.focused == Some(id) {
+                    self.model.focused = self.model.shown.first().copied();
+                }
+            }
+            ["window", "spawn", command @ ..] => {
+                let workspace = workspace.context("no target workspace")?;
+                let command = if command.first() == Some(&"--") {
+                    &command[1..]
+                } else {
+                    command
+                };
+                let command: Vec<_> = command.iter().map(|s| (*s).to_owned()).collect();
+                let origin_cwd = origin
+                    .and_then(|id| self.jobs.get(&WindowId(id)))
+                    .and_then(|j| j.runtime.pid().ok())
+                    .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+                    .map(|p| p.to_string_lossy().into_owned());
+                let id = self.spawn(
+                    workspace,
+                    &command,
+                    socket,
+                    cwd.as_deref().or(origin_cwd.as_deref()),
+                    follow || self.model.focused == Some(workspace),
+                )?;
+                result = json!({"id":format!("t{}",id.0),"pid":self.jobs[&id].runtime.pid()?});
+            }
+            ["window", "close"] => {
+                let id = self.target_window(window_option.as_deref())?;
+                self.close(id, force)?;
+            }
+            ["window", "focus", target] if !["up", "down"].contains(target) => {
+                let id = self.target_window(Some(target))?;
+                self.focus(id)?;
+            }
+            ["window", "hide"] => {
+                let id = self.target_window(window_option.as_deref())?;
+                let hidden = self.remove(id).context("window already hidden")?;
+                self.hidden.insert(id, hidden);
+            }
+            ["window", "show", target] => {
+                let id = self.target_window(Some(target))?;
+                self.focus(id)?;
+            }
+            ["window", "move", target, destination] => {
+                let id = self.target_window(Some(target))?;
+                let destination = self.workspace(destination)?;
+                if self.owner(id) != Some(destination) {
+                    let hidden = self.remove(id).context("unknown window")?;
+                    self.insert(hidden, destination, false);
+                    if follow {
+                        self.focus(id)?;
+                    }
+                }
+            }
+            ["column", op, rest @ ..] | ["window", op, rest @ ..]
+                if [
+                    "focus", "move", "width", "height", "consume", "expel", "center", "maximize",
+                ]
+                .contains(op) =>
+            {
+                if let Some(ws) = workspace {
+                    self.model.focused = Some(ws);
+                    if !self.model.shown.contains(&ws) {
+                        self.model.shown.push(ws);
+                    }
+                }
+                if let Some(id) = window_option {
+                    self.focus(self.target_window(Some(&id))?)?;
+                }
+                if let Some(target) = column_option {
+                    let id = ColumnId(target.trim_start_matches('c').parse()?);
+                    let ws = self.model.current_mut().context("no target workspace")?;
+                    ensure!(ws.columns.iter().any(|c| c.id == id), "unknown column");
+                    ws.focused = Some(id);
+                }
+                let inner = words[0] == "window";
+                let action = match (*op, rest) {
+                    ("focus", [d]) => {
+                        if inner {
+                            Action::Window(direction_delta(d)?)
+                        } else {
+                            Action::Column(direction_delta(d)?)
+                        }
+                    }
+                    ("move", [d]) => {
+                        if inner {
+                            Action::MoveWindow(direction_delta(d)?)
+                        } else {
+                            Action::MoveColumn(direction_delta(d)?)
+                        }
+                    }
+                    ("width", ["--preset", "next"]) => Action::CycleWidth,
+                    ("width", ["--cells", n]) => Action::SetWidth(parse_width(n)?),
+                    ("width", [w]) => Action::SetWidth(parse_width(w)?),
+                    ("height", [n]) => Action::Height(n.parse()?),
+                    ("consume", []) => Action::Consume,
+                    ("expel", []) => Action::Expel,
+                    ("center", []) => Action::Center,
+                    ("maximize", []) => Action::Maximize,
+                    _ => bail!("invalid layout command"),
+                };
+                return self.act(action, socket).map(|_| result);
+            }
+            ["view", action] => {
+                let action =
+                    crate::prototype::named_action(action).context("unknown view action")?;
+                return self.act(action, socket).map(|_| result);
+            }
+            ["scroll", lines] => self.scroll(lines.parse()?),
+            ["live"] => self.live(),
+            _ => bail!("unknown command; run weave help"),
+        }
+        self.reflow(false)?;
+        Ok(result)
+    }
+    pub fn info(&self) -> Value {
+        json!({"id":self.id,"name":self.name,"revision":self.revision,"size":self.size,
+            "focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
+            "workspaces":self.model.workspaces.iter().map(|ws|json!({"id":format!("w{}",ws.id.0),"name":ws.name,"shown":self.model.shown.contains(&ws.id),"presentation":format!("{:?}",ws.presentation),"windows":self.jobs.keys().filter(|id|self.owner(**id)==Some(ws.id)).count()})).collect::<Vec<_>>(),
+            "windows":self.jobs.iter().map(|(id,j)|json!({"id":format!("t{}",id.0),"pid":j.runtime.pid().ok(),"workspace":self.owner(*id).map(|w|format!("w{}",w.0)),"hidden":self.hidden.contains_key(id),"size":j.size,"closing":j.closing.is_some(),"title":j.title,"column":self.model.workspaces.iter().flat_map(|w|&w.columns).find(|c|c.windows.iter().any(|w|w.id==*id)).map(|c|format!("c{}",c.id.0))})).collect::<Vec<_>>()})
+    }
+    pub fn compose(&mut self) -> Grid {
+        let mut tiles = self.motion.present(Instant::now());
+        if let Some(id) = self.copy {
+            if let Some(workspace) = self.owner(id) {
+                let column = self
+                    .model
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| &w.columns)
+                    .find(|c| c.windows.iter().any(|w| w.id == id))
+                    .map(|c| c.id)
+                    .or_else(|| self.hidden.get(&id).map(|h| h.column))
+                    .unwrap();
+                let rect =
+                    layout::Rect::new(0, 1, i32::from(self.size.0), i32::from(self.size.1) - 1);
+                tiles = vec![layout::Tile {
+                    window: id,
+                    workspace,
+                    column,
+                    rect,
+                    clip: rect,
+                }];
+            }
+        }
+        let chrome = render::compose_chrome(
+            &self.model,
+            &self.layout,
+            &tiles,
+            self.config.ascii,
+            if self.copy.is_some() {
+                "COPY / PgUp PgDn scroll · Esc returns live"
+            } else {
+                ""
+            },
+        );
+        let (bg, text, muted, focus) = match self.config.theme.as_str() {
+            "light" => (
+                Paint::Rgb(246, 244, 238),
+                Paint::Rgb(33, 39, 49),
+                Paint::Rgb(100, 110, 124),
+                Paint::Rgb(37, 82, 195),
+            ),
+            "ansi16" => (
+                Paint::Default,
+                Paint::Indexed(7),
+                Paint::Indexed(8),
+                Paint::Indexed(12),
+            ),
+            "inherit" => (
+                Paint::Default,
+                Paint::Default,
+                Paint::Indexed(8),
+                Paint::Indexed(4),
+            ),
+            _ => (
+                Paint::Rgb(20, 23, 29),
+                Paint::Rgb(230, 227, 218),
+                Paint::Rgb(120, 130, 145),
+                Paint::Rgb(102, 150, 255),
+            ),
+        };
+        let mut grid = Grid {
+            width: self.size.0,
+            height: self.size.1,
+            cells: chrome
+                .cells
+                .iter()
+                .map(|c| Cell {
+                    text: c.character.to_string(),
+                    fg: match c.ink {
+                        Ink::Focus => focus.clone(),
+                        Ink::Muted => muted.clone(),
+                        _ => text.clone(),
+                    },
+                    bg: bg.clone(),
+                    attrs: 0,
+                    wide: false,
+                    spacer: false,
+                })
+                .collect(),
+            cursor: None,
+            mode: 0,
+            focused: self.copy.or_else(|| self.model.focused_window()),
+            regions: vec![],
+            workspaces: self
+                .model
+                .workspaces
+                .iter()
+                .map(|w| {
+                    (
+                        w.id.0,
+                        w.name.clone(),
+                        self.jobs
+                            .keys()
+                            .filter(|id| self.owner(**id) == Some(w.id))
+                            .count(),
+                    )
+                })
+                .collect(),
+        };
+        for tile in &tiles {
+            let Some(job) = self.jobs.get(&tile.window) else {
+                continue;
+            };
+            let frame = job.runtime.frame();
+            let content = self.layout.chrome.content(tile.rect);
+            let clip = content
+                .intersection(tile.clip)
+                .intersection(layout::Rect::new(
+                    0,
+                    i32::from(grid.height > 2),
+                    i32::from(grid.width),
+                    i32::from(grid.height) - i32::from(grid.height > 2),
+                ));
+            if clip.width > 0 && clip.height > 0 {
+                grid.regions.push(crate::wire::HitRegion {
+                    window: tile.window,
+                    x: clip.x as u16,
+                    y: clip.y as u16,
+                    width: clip.width as u16,
+                    height: clip.height as u16,
+                    source_x: (clip.x - content.x) as u16,
+                    source_y: (clip.y - content.y) as u16,
+                });
+            }
+            for y in clip.y..clip.y + clip.height {
+                for x in clip.x..clip.x + clip.width {
+                    let row = (y - content.y) as usize;
+                    let col = (x - content.x) as usize;
+                    let mut cell = if row < frame.rows && col < frame.columns {
+                        Cell::from_runtime(frame.cell(row, col))
+                    } else {
+                        Cell::blank()
+                    };
+                    if (cell.spacer && x == clip.x) || (cell.wide && x + 1 >= clip.x + clip.width) {
+                        cell = Cell::blank();
+                    }
+                    grid.cells[y as usize * usize::from(grid.width) + x as usize] = cell;
+                }
+            }
+            if Some(tile.window) == grid.focused {
+                let modes = job.runtime.mode();
+                grid.mode = u32::from(modes.contains(TermMode::APP_CURSOR))
+                    | u32::from(modes.contains(TermMode::BRACKETED_PASTE)) << 1
+                    | u32::from(modes.intersects(
+                        TermMode::MOUSE_REPORT_CLICK
+                            | TermMode::MOUSE_DRAG
+                            | TermMode::MOUSE_MOTION,
+                    )) << 2
+                    | u32::from(modes.contains(TermMode::SGR_MOUSE)) << 3;
+                if self.copy.is_none() {
+                    if let Some((row, col)) = frame.cursor {
+                        let x = content.x + col as i32;
+                        let y = content.y + row as i32;
+                        if clip.contains(x, y) {
+                            grid.cursor = Some((x as u16, y as u16));
+                        }
+                    }
+                }
+            }
+        }
+        if self.layout.chrome == Chrome::Framed {
+            for tile in &tiles {
+                if tile.rect.width < 4 || tile.rect.height < 4 {
+                    continue;
+                }
+                let Some(job) = self.jobs.get(&tile.window) else {
+                    continue;
+                };
+                let title = format!(
+                    " {} {} {} ",
+                    if Some(tile.window) == grid.focused {
+                        "*"
+                    } else {
+                        " "
+                    },
+                    format_args!("t{}", tile.window.0),
+                    job.runtime.title().unwrap_or(&job.title)
+                );
+                let clip = tile
+                    .rect
+                    .intersection(tile.clip)
+                    .intersection(layout::Rect::new(
+                        0,
+                        0,
+                        i32::from(grid.width),
+                        i32::from(grid.height),
+                    ));
+                for x in (tile.rect.x + 1).max(clip.x)
+                    ..(tile.rect.x + tile.rect.width - 1).min(clip.x + clip.width)
+                {
+                    if clip.contains(x, tile.rect.y) {
+                        let cell = &mut grid.cells
+                            [tile.rect.y as usize * usize::from(grid.width) + x as usize];
+                        cell.text = if self.config.ascii { "-" } else { "─" }.into();
+                    }
+                }
+                for (i, c) in title
+                    .chars()
+                    .take(tile.rect.width.saturating_sub(4) as usize)
+                    .enumerate()
+                {
+                    let x = tile.rect.x + 2 + i as i32;
+                    let y = tile.rect.y;
+                    if clip.contains(x, y) {
+                        let cell =
+                            &mut grid.cells[y as usize * usize::from(grid.width) + x as usize];
+                        cell.text = if c.is_ascii() && !c.is_control() {
+                            c
+                        } else {
+                            '?'
+                        }
+                        .to_string();
+                    }
+                }
+            }
+        }
+        if grid.height > 2 {
+            let names = self
+                .model
+                .workspaces
+                .iter()
+                .map(|w| {
+                    format!(
+                        "{}{}:{}",
+                        if self.model.focused == Some(w.id) {
+                            "*"
+                        } else if self.model.shown.contains(&w.id) {
+                            "+"
+                        } else {
+                            "-"
+                        },
+                        w.name,
+                        if w.presentation == Presentation::Focused {
+                            "one"
+                        } else {
+                            "tile"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("  ");
+            let label = if let Some(id) = self.copy {
+                format!(
+                    " weave / {}  COPY t{} / PgUp PgDn · Esc returns live",
+                    self.name, id.0
+                )
+            } else {
+                format!(" weave / {}  {}  | Prefix+? help", self.name, names)
+            };
+            for (x, cell) in grid.cells[..usize::from(grid.width)].iter_mut().enumerate() {
+                *cell = Cell {
+                    text: label.chars().nth(x).unwrap_or(' ').to_string(),
+                    fg: focus.clone(),
+                    bg: bg.clone(),
+                    attrs: 0,
+                    wide: false,
+                    spacer: false,
+                };
+            }
+        }
+        grid
+    }
+}
+pub fn valid_name(name: &str) -> Result<()> {
+    let reserved = name
+        .get(1..)
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        && name.starts_with(['s', 'w', 't', 'c']);
+    ensure!(
+        !reserved,
+        "names of the form sN, wN, tN or cN are reserved for IDs"
+    );
+    ensure!(
+        !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c)),
+        "name must contain 1..64 letters, digits, '-' or '_'"
+    );
+    Ok(())
+}
+pub fn take_option(args: &mut Vec<String>, option: &str) -> Result<Option<String>> {
+    if let Some(index) = args
+        .iter()
+        .take_while(|s| s.as_str() != "--")
+        .position(|s| s == option)
+    {
+        ensure!(index + 1 < args.len(), "{option} requires a value");
+        let value = args.remove(index + 1);
+        args.remove(index);
+        Ok(Some(value))
+    } else {
+        Ok(None)
+    }
+}
+pub fn take_flag(args: &mut Vec<String>, option: &str) -> bool {
+    if let Some(index) = args
+        .iter()
+        .take_while(|s| s.as_str() != "--")
+        .position(|s| s == option)
+    {
+        args.remove(index);
+        true
+    } else {
+        false
+    }
+}
+fn direction_delta(direction: &str) -> Result<i32> {
+    match direction {
+        "left" | "up" | "previous" => Ok(-1),
+        "right" | "down" | "next" => Ok(1),
+        _ => bail!("direction must be left/right/up/down/previous/next"),
+    }
+}
+fn parse_width(value: &str) -> Result<Width> {
+    if let Some((n, d)) = value.split_once('/') {
+        let (n, d): (u16, u16) = (n.parse()?, d.parse()?);
+        ensure!(n > 0 && d > 0 && n <= d, "invalid width fraction");
+        Ok(Width::Fraction(n, d))
+    } else {
+        let n: u16 = value.parse()?;
+        ensure!((12..=400).contains(&n), "cell width must be 12..400");
+        Ok(Width::Cells(n))
+    }
+}

@@ -1,0 +1,30 @@
+ weave / main  *main:tile  | Prefix+? help                                                          
+╭─ * t2 kaiser@cachyos-x8664:/home/kaiser ──────╮                                                   
+│[kaiser@cachyos-x8664 kaiser]$ token=terminal_k│                                                   
+│ept; printf 'TTY:%s:%s\n' "$$" "$token"        │                                                   
+│TTY:42735:terminal_kept                        │                                                   
+│[kaiser@cachyos-x8664 kaiser]$                 │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+│                                               │                                                   
+╰───────────────────────────────────────────────╯                                                   

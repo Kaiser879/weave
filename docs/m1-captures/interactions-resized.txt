@@ -1,0 +1,24 @@
+ weave  *dev:tile  +ops:tile                       FIXTURE | workspace zoom | ? 
+‹──────────────────╮ ╭─ * dev / shell ─────────────────────╮                    
+                   │ │~/projects/weave  main               │                    
+                   │ │$ cargo test                         │                    
+                   │ │   Compiling weave v0.1.0            │                    
+                   │ │                                     │                    
+                   │ │running layout fixtures              │                    
+                   │ │test scrolling ... ok                │                    
+                   │ │test stack ... ok                    │                    
+                   │ │                                     │                    
+                   │ │test result: ok                      │                    
+                   │ │                                     │                    
+                   │ │$ _                                  │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+                   │ │                                     │                    
+───────────────────╯ ╰─────────────────────────────────────╯                    

@@ -1,0 +1,24 @@
+ weave / main  *main:tile  | Prefix+? help                                      
+aiser@cachyos-x8664:/home/ka─╮ ╭─ * t12 nvim ────────────────────────╮          
+cachyos-x8664 kaiser]$ printf│ │WEAVE_LIVE_EDITOR                    │          
+_%s\n' REAL                  │ │~                                    │          
+EAL                          │ │~                                    │          
+cachyos-x8664 kaiser]$       │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │~                                    │          
+                             │ │ @cachyos-x8664  < 1,18           All│          
+                             │ │-- INSERT --                         │          
+─────────────────────────────╯ ╰─────────────────────────────────────╯          

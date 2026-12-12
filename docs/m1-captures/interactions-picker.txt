@@ -1,0 +1,25 @@
+ weave  *dev:tile  +ops:tile                                     FIXTURE | columns / workspaces | ? 
+‹─ * dev / shell ───────────────────────────────› ╭─   ops / service logs╮ ╭─   ops / shell ──────╮ 
+│~/projects/weave  main                         │ │service / api-gateway │ │~/projects/weave  main│ 
+│$ cargo test                                   │ │window 7 | determinist│ │$ cargo test          │ 
+│   Compiling weave v0.1.0                      │ │----------------------│ │   Compiling weave v0.│ 
+│                                               │ │12:00:00  INFO  reques│ │                      │ 
+│running layout fixtures                        │ │12:01:00  INFO  reques│ │running layout fixture│ 
+│test scrolling ..────────────────────────────────────────────────────────────────crolling ... ok │ 
+│test stack ... ok│                                                              │tack ... ok     │ 
+│                 │ Workspaces / j k Enter Esc                                   │                │ 
+│test result: ok  │                                                              │esult: ok       │ 
+│                 │ > dev                                                        │                │ 
+│$ _              │   ops                                                        │                │ 
+│                 │                                                              │                │ 
+│                 │ Fixture windows only. No applications are running.           │                │ 
+│                 │                                                              │                │ 
+│                 ────────────────────────────────────────────────────────────────                │ 
+│                                               │ │12:12:00  INFO  reques│ │                      │ 
+│                                               │ │12:13:00  INFO  reques│ │                      │ 
+│                                               │ │12:14:00  INFO  reques│ │                      │ 
+│                                               │ │12:15:00  INFO  reques│ │                      │ 
+│                                               │ │12:16:00  INFO  reques│ │                      │ 
+│                                               │ │12:17:00  INFO  reques│ │                      │ 
+│                                               │ │12:18:00  INFO  reques│ │                      │ 
+╰───────────────────────────────────────────────╯ ╰──────────────────────╯ ╰──────────────────────╯ 

@@ -1,0 +1,62 @@
+M0 GATE REPORT
+==============
+
+Selected backend: native PTY + alacritty_terminal 0.26.0
+Groundwork abstraction: none. Runtime owns PTY child, emulator, reaper, and Frame.
+
+Tested versions
+---------------
+Rust 1.99.1 (cargo 1.99.1)
+Linux 7.3.8-1-cachyos x86_64
+alacritty_terminal 0.26.0
+portable-pty 0.9.0
+vte 0.15.0
+Neovim 0.12.7
+tmux 3.8
+Python 3.14.10
+TERM xterm-256color
+
+External revisions
+------------------
+Herdr       fc0f99a5c54e40e60270c4f91c20ebaef03bb924  Apache-2.0
+dvtm        7bcf43f8dbd5c4a67ec573a1248114caa75fa3c2  MIT/X
+Zellij      34193e2753feaa30971fa67b1953683d7bf83788  MIT
+
+Checks
+------
+PASS  cargo run -- backend-probe --editor
+PASS  cargo test -- --include-ignored
+PASS  rustfmt --edition 2024 --check src/runtime.rs src/probe.rs
+Parent reruns unmodified project-wide Clippy after merging M1.
+PASS  python3 experiments/tmux_probe.py
+
+Project-wide checks outside M0 ownership
+-----------------------------------------
+The worker observed type_complexity in the parent's in-flight src/model.rs.
+Parent replaced the nested tuple with WorkspaceOffsets. Final gate results
+are recorded in docs/m1-verification.txt without lint allowances.
+
+Gate items
+----------
+Tested versions: listed above; dependency pins are in Cargo.lock.
+Missing glue: daemon/protocol, client renderer, SSH continuity, scrollback
+  budget, reader join, process-group shutdown, external clipboard setting,
+  color/pixel query replies, release TERM profile.
+Open comparison cases: tmux returns styled capture text rather than structured
+  cells. Mode/cursor fields exist and pass the added check. A coherent external
+  compositor over captures and those fields remains unimplemented. Native
+  needs less reconstruction glue. No Herdr/dvtm/Zellij boundary was concrete
+  enough to compile a smaller adapter.
+Real TUI hide/reveal: Neovim buffer retained while another runtime produced
+  output, then composed into a view; primary screen restored on exit.
+Independent view composition: two live PTYs with separate emulators copied into
+  one Frame; output in one left the other and the existing snapshot unchanged.
+
+Evidence files
+--------------
+docs/native-probe.txt
+docs/tmux-probe.txt
+docs/m0-native-evidence.txt
+docs/m0-tmux-evidence.txt
+docs/m0-reuse-review.md
+docs/backend-feasibility.md

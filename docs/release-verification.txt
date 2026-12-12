@@ -1,0 +1,172 @@
+Started 2026-12-12T14:49:24.815960+00:00
+Linux-7.3.8-1-cachyos-x86_64-with-glibc2.44
+
+$ rustc --version
+rustc 1.99.1 (58cf8f9c3 2026-10-13)
+PASS
+
+$ cargo fmt --check
+
+PASS
+
+$ cargo clippy --locked --all-targets -- -D warnings
+
+    Checking weave v0.1.0 (/home/kaiser/Projects/newproject)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.69s
+PASS
+
+$ cargo test --locked -- --include-ignored
+
+running 30 tests
+test layout_tests::center_allows_end_padding_and_fixed_width_survives_parent_resize ... ok
+test layout_tests::expelling_a_single_window_is_a_noop ... ok
+test layout_tests::exact_minimal_geometry_and_stable_widths ... ok
+test layout_tests::presentations_are_independent_and_zoom_restores_current_membership ... ok
+test layout_tests::tiny_terminal_scrolls_stacks_without_zero_content_sizes ... ok
+test layout_tests::outer_and_inner_widths_and_default_frames_are_exact ... ok
+test layout_tests::stack_height_weights_follow_windows_through_reorder_and_expel ... ok
+test layout_tests::weighted_rounding_is_deterministic ... ok
+test layout_tests::empty_view_can_be_managed_and_hidden_workspace_keeps_its_windows ... ok
+test layout_tests::zoom_restore_recovers_focus_when_the_saved_window_still_exists ... ok
+test client::tests::encodes_application_input ... ok
+test layout_tests::consume_expel_and_maximize_keep_window_identity ... ok
+test layout_tests::untrusted_actions_cannot_divide_by_zero_or_overflow_navigation ... ok
+test motion::tests::closed_tiles_never_return_and_timers_settle ... ok
+test layout_tests::rejected_consume_is_atomic ... ok
+test motion::tests::interruption_starts_at_current_geometry_and_resize_snaps ... ok
+test runtime::tests::rejects_invalid_sizes ... ok
+test runtime::tests::soft_wraps_are_recorded_in_the_grid ... ok
+test runtime::tests::styled_cells_keep_color_and_attributes ... ok
+test runtime::tests::alternate_screen_exit_restores_primary_content ... ok
+test runtime::tests::unicode_wide_and_combining_cells_survive ... ok
+test runtime::tests::terminal_modes_and_cursor_visibility_are_exposed ... ok
+test runtime::tests::two_snapshots_compose_without_sharing_state ... ok
+test config::tests::rejects_unknown_keys_and_invalid_release_options ... ok
+test wire::tests::packed_cells_round_trip_and_reject_expansion_bombs ... ok
+test runtime::input_queue_tests::burst_of_small_writes_preserves_every_byte ... ok
+test runtime::tests::waiting_for_exit_drains_output_and_keeps_the_final_screen ... ok
+test runtime::input_queue_tests::blocked_application_cannot_block_the_daemon_writer ... ok
+test layout_tests::scripted_mutations_preserve_invariants_at_normal_and_tiny_sizes ... ok
+test runtime::tests::wait_deadline_holds_under_continuous_output ... ok
+
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+
+running 7 tests
+test help_names_the_available_slice ... ok
+test unknown_command_fails ... ok
+test prototype_script_exercises_mixed_presentations_and_nested_restore ... ok
+test prototype_snapshot_has_exact_dimensions_and_ascii_fallback ... ok
+test prototype_rejects_invalid_external_options ... ok
+test native_backend_passes_real_pty_checks ... ok
+test native_backend_preserves_a_real_editor_buffer ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+
+running 1 test
+test persistent_sessions_workflows_and_failure_boundaries ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
+   Compiling weave v0.1.0 (/home/kaiser/Projects/newproject)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.96s
+     Running unittests src/main.rs (target/debug/deps/weave-26d3e9ae8813305d)
+     Running tests/cli.rs (target/debug/deps/cli-3182e986a1dd159c)
+     Running tests/daemon.rs (target/debug/deps/daemon-dc0cf2ee0831d6c3)
+PASS
+
+$ cargo build --release --locked
+
+   Compiling weave v0.1.0 (/home/kaiser/Projects/newproject)
+    Finished `release` profile [optimized] target(s) in 5.89s
+PASS
+
+$ /usr/bin/python3 scripts/verify_release.py --binary target/release/weave
+PASS bootstrap owns one real shell
+PASS real shell receives input and retains an unexported variable
+PASS disconnect and different-size reattach preserve real screen
+PASS application observes final layout PTY allocation
+PASS closed outer PTY exits client without an EOF spin
+PASS normal competing attachment is rejected
+PASS takeover revokes the previous lease before new input
+PASS untrusted action is rejected without crashing daemon
+PASS untrusted action is rejected without crashing daemon
+PASS registry supports twenty user-created workspaces
+PASS invalid displayed set leaves state unchanged
+PASS rejected targeted command preserves global focus
+PASS stale invoking-window identity is rejected
+PASS managed-shell target resolves current workspace after a move
+PASS moving and renaming preserve the original PTY PID
+PASS moved shell retains its private variable
+PASS hidden window keeps runtime membership
+PASS scrolling preserves committed PTY dimensions
+PASS consume stacks existing runtimes
+PASS expel preserves both real runtimes
+PASS nested zoom and restore preserve process identities
+PASS workspace deletion atomically reparents live windows
+PASS bounded terminal history remains readable while output continues
+PASS scrollback pins its original window across external focus changes
+PASS hidden output flood does not starve a quiet terminal
+PASS failed spawn leaves no orphan layout tile
+PASS malformed packet length 0 is disconnected
+PASS malformed packet length 262145 is disconnected
+PASS malformed packet length 4294967295 is disconnected
+PASS ending another session preserves the active one
+PASS closing a window removes only its runtime after exit
+PASS recent exits are available for diagnosis
+PASS session shutdown clears the registry
+PASS owned shell is reaped on session end
+PASS owned shell is reaped on session end
+PASS concurrent daemon startup creates both sessions
+PASS startup lock produces one shared daemon
+PASS daemon shutdown removes socket and releases startup lock
+VERIFIED 38 daemon acceptance checks
+PASS
+
+$ /tmp/weave-capture-venv/bin/python scripts/verify_terminal.py --binary target/release/weave
+PASS actual terminal input and real shell screen
+PASS four themes, reduced motion, narrow and minimum terminal dimensions
+PASS picker search, palette selection, overlays and live motion
+PASS literal prefix, Ctrl+C foreground job and bracketed paste
+PASS application mouse report uses rendered tile-local coordinates
+PASS btop real TUI startup and independent close
+PASS abrupt loss and reattach preserve shell PID, variable, editor PID and unsaved buffer
+PASS settled terminal produces no idle output
+PASS detach and handled termination restore outer terminal modes
+VERIFIED local real PTY client
+PASS
+
+$ /tmp/weave-capture-venv/bin/python scripts/verify_terminal.py --binary target/release/weave --ssh
+PASS actual terminal input and real shell screen
+PASS four themes, reduced motion, narrow and minimum terminal dimensions
+PASS picker search, palette selection, overlays and live motion
+PASS literal prefix, Ctrl+C foreground job and bracketed paste
+PASS application mouse report uses rendered tile-local coordinates
+PASS nested SSH runs inside a managed terminal
+PASS btop real TUI startup and independent close
+PASS abrupt loss and reattach preserve shell PID, variable, editor PID and unsaved buffer
+PASS settled terminal produces no idle output
+PASS detach and handled termination restore outer terminal modes
+VERIFIED isolated real loopback SSH transport
+PASS
+
+$ /usr/bin/python3 scripts/benchmark.py
+{"width": 80, "height": 24, "windows": 1, "attach_ms": 7.78, "echo_p50_ms": 36.25, "echo_p95_ms": 36.37, "daemon_rss_kib": 4888, "incremental_kib_per_window": 1016.0, "idle_daemon_cpu_percent": 0.0, "first_frame_bytes": 10229, "busy_frame_bytes_per_second": 342196, "busy_frames_per_second": 29}
+{"width": 80, "height": 24, "windows": 4, "attach_ms": 7.83, "echo_p50_ms": 36.21, "echo_p95_ms": 37.72, "daemon_rss_kib": 6200, "incremental_kib_per_window": 582.0, "idle_daemon_cpu_percent": 1.0, "first_frame_bytes": 4486, "busy_frame_bytes_per_second": 180982, "busy_frames_per_second": 29}
+{"width": 80, "height": 24, "windows": 20, "attach_ms": 7.89, "echo_p50_ms": 36.38, "echo_p95_ms": 36.58, "daemon_rss_kib": 7516, "incremental_kib_per_window": 182.2, "idle_daemon_cpu_percent": 1.0, "first_frame_bytes": 4491, "busy_frame_bytes_per_second": 181224, "busy_frames_per_second": 29}
+{"width": 160, "height": 48, "windows": 1, "attach_ms": 9.79, "echo_p50_ms": 37.19, "echo_p95_ms": 37.96, "daemon_rss_kib": 9364, "incremental_kib_per_window": 5492.0, "idle_daemon_cpu_percent": 2.0, "first_frame_bytes": 10817, "busy_frame_bytes_per_second": 378916, "busy_frames_per_second": 28}
+{"width": 160, "height": 48, "windows": 4, "attach_ms": 8.95, "echo_p50_ms": 37.32, "echo_p95_ms": 37.56, "daemon_rss_kib": 10796, "incremental_kib_per_window": 1731.0, "idle_daemon_cpu_percent": 1.0, "first_frame_bytes": 5209, "busy_frame_bytes_per_second": 222475, "busy_frames_per_second": 28}
+{"width": 160, "height": 48, "windows": 20, "attach_ms": 9.51, "echo_p50_ms": 37.91, "echo_p95_ms": 38.44, "daemon_rss_kib": 14380, "incremental_kib_per_window": 525.4, "idle_daemon_cpu_percent": 1.0, "first_frame_bytes": 5214, "busy_frame_bytes_per_second": 222748, "busy_frames_per_second": 28}
+PASS
+
+$ PREFIX=<temporary-directory> scripts/install.sh
+Installed /tmp/weave-install-mflalu0n/bin/weave
+Add /tmp/weave-install-mflalu0n/bin to PATH. See /tmp/weave-install-mflalu0n/share/doc/weave/README.md for optional service setup.
+    Finished `release` profile [optimized] target(s) in 0.05s
+weave 0.1.0
+PASS isolated fresh-prefix installation
+
+
+PASS user-service unit syntax (service was not enabled)
+
+VERIFIED local release gate. Separate-host last-logout testing excluded by user. No host services or login policy changed.

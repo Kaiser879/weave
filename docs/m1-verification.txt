@@ -1,0 +1,106 @@
+Started 2026-12-10T18:41:09.781842+00:00
+Linux-7.3.8-1-cachyos-x86_64-with-glibc2.44
+
+$ cargo fmt --check
+
+PASS
+
+$ cargo clippy --locked --all-targets -- -D warnings
+    Checking weave v0.1.0 (/home/kaiser/Projects/newproject)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.32s
+PASS
+
+$ cargo test --locked -- --include-ignored
+   Compiling weave v0.1.0 (/home/kaiser/Projects/newproject)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.77s
+     Running unittests src/main.rs (target/debug/deps/weave-2d793263b62ea2cc)
+
+running 24 tests
+test layout_tests::exact_minimal_geometry_and_stable_widths ... ok
+test layout_tests::center_allows_end_padding_and_fixed_width_survives_parent_resize ... ok
+test layout_tests::empty_view_can_be_managed_and_hidden_workspace_keeps_its_windows ... ok
+test layout_tests::consume_expel_and_maximize_keep_window_identity ... ok
+test layout_tests::expelling_a_single_window_is_a_noop ... ok
+test layout_tests::outer_and_inner_widths_and_default_frames_are_exact ... ok
+test layout_tests::rejected_consume_is_atomic ... ok
+test layout_tests::presentations_are_independent_and_zoom_restores_current_membership ... ok
+test layout_tests::stack_height_weights_follow_windows_through_reorder_and_expel ... ok
+test layout_tests::tiny_terminal_scrolls_stacks_without_zero_content_sizes ... ok
+test layout_tests::weighted_rounding_is_deterministic ... ok
+test layout_tests::zoom_restore_recovers_focus_when_the_saved_window_still_exists ... ok
+test motion::tests::closed_tiles_never_return_and_timers_settle ... ok
+test runtime::tests::rejects_invalid_sizes ... ok
+test motion::tests::interruption_starts_at_current_geometry_and_resize_snaps ... ok
+test runtime::tests::soft_wraps_are_recorded_in_the_grid ... ok
+test runtime::tests::styled_cells_keep_color_and_attributes ... ok
+test runtime::tests::alternate_screen_exit_restores_primary_content ... ok
+test runtime::tests::terminal_modes_and_cursor_visibility_are_exposed ... ok
+test runtime::tests::unicode_wide_and_combining_cells_survive ... ok
+test runtime::tests::two_snapshots_compose_without_sharing_state ... ok
+test runtime::tests::waiting_for_exit_drains_output_and_keeps_the_final_screen ... ok
+test layout_tests::scripted_mutations_preserve_invariants_at_normal_and_tiny_sizes ... ok
+test runtime::tests::wait_deadline_holds_under_continuous_output ... ok
+
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/cli.rs (target/debug/deps/cli-8e6b1aee3d47f026)
+
+running 7 tests
+test help_names_the_available_slice ... ok
+test unknown_command_fails ... ok
+test prototype_script_exercises_mixed_presentations_and_nested_restore ... ok
+test prototype_snapshot_has_exact_dimensions_and_ascii_fallback ... ok
+test prototype_rejects_invalid_external_options ... ok
+test native_backend_passes_real_pty_checks ... ok
+test native_backend_preserves_a_real_editor_buffer ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+PASS
+
+$ cargo build --locked
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.03s
+PASS
+
+$ /home/kaiser/Projects/newproject/target/debug/weave backend-probe --editor
+PASS shell started on a controlling PTY
+PASS child observes committed PTY resize
+PASS independent screens and hidden-shell identity
+PASS terminal query response returns to the child
+PASS application clipboard request denied
+PASS application clipboard load denied
+PASS native styled cells, modes, soft wrapping, and Unicode widths
+PASS native alternate screen restores the primary screen
+PASS native independent screens compose into one view
+PASS Neovim survives hide and reveal with its buffer intact
+PASS Neovim restores the primary screen on exit
+PASS Neovim alternate screen, buffer, resize, and exit
+PASS owned children exit and are reaped
+PASS
+
+$ /usr/bin/python3 experiments/tmux_probe.py
+PASS tmux retains independent screens and hidden shell identity
+PASS tmux owns and changes the child's PTY dimensions
+PASS documented control mode returns a retained screen
+PASS tmux capture-pane -e returns styled text
+PASS tmux capture-pane preserves wide and combining text
+PASS tmux capture-pane -J rejoins a soft-wrapped row
+PASS tmux keeps separate primary and alternate screens
+PASS tmux format fields expose cursor position, visibility, alternate screen, paste, app cursor, and mouse modes
+PASS tmux answers the child's cursor-position query
+PASS tmux routes an OSC 52 clipboard request to its buffer
+PASS tmux retains a hidden Neovim buffer across window switches
+PASS tmux captures two flat panes independently
+OPEN tmux structured cell frames: capture-pane -e is SGR text, not cells
+OPEN tmux snapshot ordering: styled capture and mode fields require coordinated reads
+OPEN tmux nested workspace composition: one split tree per window
+PASS
+
+$ /usr/bin/python3 scripts/capture_prototype.py
+PASS real PTY cells match settled snapshots
+PASS interrupted motion, stacks, reorder, zoom, restore, close, and resize
+PASS mixed presentations, picker, empty view, narrow view, reduced motion, ASCII
+PASS idle emits no frames; q and Ctrl+C restore terminal modes
+Captures: /home/kaiser/Projects/newproject/docs/m1-captures
+PASS
+
+VERIFIED local M0/M1 gates. Daemon and real-process layout integration remain M2+.
