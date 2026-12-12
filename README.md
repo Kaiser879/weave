@@ -4,6 +4,8 @@ A Niri-style scrolling terminal multiplexer for Linux and SSH, written in Rust.
 The daemon owns live PTYs and terminal screens. Detaching or losing a client keeps
 applications running. Columns scroll horizontally, windows stack vertically, and
 multiple independently arranged workspaces can share the terminal.
+The first terminal fills the view. Opening more terminals shares the available width.
+Closing or hiding terminals lets the remaining terminals expand.
 
 See [limits and compatibility](docs/limits.md) for supported terminal behavior.
 
@@ -37,8 +39,6 @@ weave workspace rename main dev
 weave workspace new ops
 weave window spawn --workspace ops -- sh
 weave window spawn --workspace ops -- top
-weave workspace width dev 1/2
-weave workspace width ops 1/2
 weave workspace show dev ops
 weave workspace present ops focused
 weave window spawn --workspace dev -- nvim
@@ -60,10 +60,11 @@ after `--` are passed directly, without an implicit shell.
 | + / - | Adjust window height weight |
 | P | Toggle tiled/focused workspace presentation |
 | z / Z / r | Zoom window / zoom workspace / restore |
+| Tab | Search workspaces and terminals, then Enter to focus |
 | w / p / : / ? | Workspace search / action search / command entry / help |
 | a / b | Show all / hide focused workspace |
 | u | Browse scrollback; PgUp/PgDn or j/k; Escape returns live |
-| R / T / f | Reduced motion / cycle theme / toggle frames |
+| R / T / f / B | Reduced motion / cycle theme / toggle frames / toggle sidebar |
 | d | Detach |
 
 Normal application Escape, arrows, function keys, bracketed paste and mouse reports
@@ -75,6 +76,16 @@ Empty workspaces persist. Hide windows with `weave window hide --window tID` and
 reveal them with `weave window show tID`. Hidden runtimes continue processing output
 at their last size. `weave workspace show` with no names creates an empty view;
 management commands and Prefix+w remain available.
+
+With `TERM=dumb`, attach prints a read-only snapshot instead of entering full-screen mode.
+Use `weave attach NAME` from a cursor-addressable terminal for interaction.
+
+The sidebar lists workspaces and their terminals. Click a row to focus it.
+It appears in framed mode at 96 columns and 12 rows or larger.
+Prefix+Tab opens the searchable navigator, including on narrow views.
+Use arrows or Tab/Shift+Tab to select a row. Enter focuses it; Escape cancels.
+Prefix+B toggles it. Narrow views reclaim the sidebar space automatically.
+The footer shows shortcuts. Reduced motion skips pane transitions and focus highlights.
 
 ## Commands and targets
 
@@ -90,6 +101,8 @@ weave workspace present services focused
 weave workspace width services 1/2
 weave column width --cells 80 --window t2
 weave column width 1/3 --column c3
+weave column width auto --window t2
+weave workspace width services auto
 weave window height +1
 weave workspace delete services --to dev
 weave window close --window t2 --force
@@ -170,9 +183,10 @@ weave config check
 theme = "charcoal" # charcoal, light, inherit, ansi16
 chrome = "framed"  # framed or minimal
 ascii = false
+sidebar = true    # workspace and terminal navigation on wide views
 reduced_motion = false
-fps = 30          # efficient: 30; smooth: 60; valid range 1..60
-motion_ms = 180   # 0..2000, cubic ease out
+fps = 60          # use 30 on constrained links; valid range 1..60
+motion_ms = 220   # 0..2000, damped spring
 prefix = 2        # control key: 1=Ctrl+a, 2=Ctrl+b, ... 26=Ctrl+z
 history_lines = 2000
 history_bytes = 16777216

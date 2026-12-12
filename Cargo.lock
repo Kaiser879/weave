@@ -756,6 +756,8 @@ dependencies = [
  "shell-words",
  "signal-hook 0.3.18",
  "toml",
+ "unicode-segmentation",
+ "unicode-width",
 ]
 
 [[package]]

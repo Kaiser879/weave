@@ -44,6 +44,12 @@ To include both capture runs in the combined checks, run the following command.
 python3 scripts/verify_all.py --captures-python .venv/bin/python
 ```
 
+To capture the workspace sidebar, overlays, and a GIF of live pane transitions, run the following command.
+
+```sh
+.venv/bin/python scripts/capture_showcase.py
+```
+
 ## Benchmark and prototype tools
 
 Build the release binary before running the benchmark.
@@ -74,6 +80,7 @@ Checks write disposable output under ignored `target/verification/` paths.
 | --- | --- |
 | `verify_all.py` | `release-verification.txt` |
 | `verify_terminal.py` | `terminal-captures/` |
+| `capture_showcase.py` | `showcase/` |
 | `benchmark.py` | `benchmark.json` |
 | `verify_m1.py` | `prototype-verification.txt` and `prototype-captures/` |
 
@@ -92,6 +99,8 @@ Generated reports describe a particular run. Rerun the checks to assess current 
 | `model.rs` | Workspace, column, window, focus, and zoom state |
 | `layout.rs` | Geometry, widths, stacks, and viewport offsets |
 | `motion.rs` | Tile animation and interruption |
+| `text.rs` | Grapheme-aware clipping, cell widths, and ASCII display fallback |
+| `ui.rs` | Workspace sidebar, navigation hit regions, and status bars |
 | `render.rs` | Borders, labels, and prototype rendering |
 | `wire.rs` | Protocol types, bounds, and cell encoding |
 | `ipc.rs` | Socket paths, peer identity, framing, and connection setup |

@@ -267,7 +267,14 @@ fn compose_internal(
             let (horizontal, vertical, tl, tr, bl, br) = if ascii {
                 ('-', '|', '+', '+', '+', '+')
             } else {
-                ('─', '│', '╭', '╮', '╰', '╯')
+                (
+                    if active { '━' } else { '─' },
+                    if active { '┃' } else { '│' },
+                    '╭',
+                    '╮',
+                    '╰',
+                    '╯',
+                )
             };
             for x in tile.rect.x..tile.rect.x + tile.rect.width {
                 frame.put(x, tile.rect.y, horizontal, ink, clip);

@@ -23,6 +23,9 @@ fn exact_minimal_geometry_and_stable_widths() {
     let original_ids: Vec<_> = first.tiles.iter().map(|t| t.window).collect();
     model.apply(Action::Column(1), 24).unwrap();
     model.apply(Action::Spawn, 24).unwrap();
+    model
+        .apply(Action::SetWidth(Width::Fraction(1, 2)), 24)
+        .unwrap();
     let three = compute(&mut model, 100, 25);
     assert_eq!(model.workspaces[0].offset, 49);
     for (tile, logical_x) in three.tiles.iter().zip([0, 50, 100]) {
@@ -296,4 +299,91 @@ fn untrusted_actions_cannot_divide_by_zero_or_overflow_navigation() {
         assert!(model.apply(action, 24).is_err());
         assert_eq!(before, format!("{model:?}"));
     }
+}
+
+fn automatic_workspace() -> Model {
+    let mut model = single_workspace();
+    model.workspaces[0].columns.truncate(1);
+    model.workspaces[0].width = Width::Auto;
+    model.workspaces[0].columns[0].width = Width::Auto;
+    model
+}
+
+#[test]
+fn automatic_columns_fill_then_share_and_reclaim_the_viewport() {
+    let mut model = automatic_workspace();
+    let original = model.focused_window().unwrap();
+    assert_eq!(compute(&mut model, 100, 25).tiles[0].rect.width, 100);
+    model.apply(Action::Spawn, 24).unwrap();
+    let two = compute(&mut model, 100, 25);
+    assert_eq!(two.tiles[0].rect, layout::Rect::new(0, 1, 50, 24));
+    assert_eq!(two.tiles[1].rect, layout::Rect::new(51, 1, 49, 24));
+    model.apply(Action::Spawn, 24).unwrap();
+    let three = compute(&mut model, 100, 25);
+    assert_eq!(
+        three.tiles.iter().map(|t| t.rect.width).collect::<Vec<_>>(),
+        vec![33, 33, 32]
+    );
+    assert_eq!(model.workspaces[0].offset, 0);
+    // A narrow view scrolls at the minimum width, then expanding clears stale offsets.
+    compute(&mut model, 20, 25);
+    assert!(model.workspaces[0].offset > 0);
+    let expanded = compute(&mut model, 160, 48);
+    assert_eq!(model.workspaces[0].offset, 0);
+    assert_eq!(
+        expanded.tiles.last().unwrap().rect.x + expanded.tiles.last().unwrap().rect.width,
+        160
+    );
+    model.apply(Action::Close, 24).unwrap();
+    model.apply(Action::Close, 24).unwrap();
+    let single = compute(&mut model, 100, 25);
+    assert_eq!(single.tiles[0].window, original);
+    assert_eq!(single.tiles[0].rect, layout::Rect::new(0, 1, 100, 24));
+}
+
+#[test]
+fn automatic_widths_respect_overrides_and_resume_after_maximize() {
+    let mut model = automatic_workspace();
+    model.apply(Action::Spawn, 24).unwrap();
+    model.apply(Action::SetWidth(Width::Cells(30)), 24).unwrap();
+    let manual = compute(&mut model, 100, 25);
+    assert_eq!(manual.tiles[0].rect.width, 69);
+    assert_eq!(manual.tiles[1].rect.width, 30);
+    assert_eq!(compute(&mut model, 160, 48).tiles[1].rect.width, 30);
+    model.apply(Action::SetWidth(Width::Auto), 24).unwrap();
+    model.apply(Action::Maximize, 24).unwrap();
+    assert_eq!(compute(&mut model, 100, 25).tiles[1].rect.width, 100);
+    model.apply(Action::Maximize, 24).unwrap();
+    assert_eq!(compute(&mut model, 100, 25).tiles[1].rect.width, 49);
+    model.apply(Action::Column(-1), 24).unwrap();
+    model.apply(Action::Consume, 24).unwrap();
+    let stacked = compute(&mut model, 100, 25);
+    assert!(stacked.tiles.iter().all(|t| t.rect.width == 100));
+    assert_eq!(
+        stacked.tiles.iter().map(|t| t.rect.height).sum::<i32>() + 1,
+        24
+    );
+    model.apply(Action::Expel, 24).unwrap();
+    assert_eq!(compute(&mut model, 100, 25).tiles[1].rect.width, 49);
+}
+
+#[test]
+fn automatic_workspaces_share_only_the_displayed_set() {
+    let mut model = Model::demo();
+    for workspace in &mut model.workspaces {
+        workspace.width = Width::Auto;
+        workspace.columns.truncate(1);
+        workspace.columns[0].width = Width::Auto;
+    }
+    let shared = compute(&mut model, 100, 25);
+    assert_eq!(shared.workspaces[0].rect.width, 50);
+    assert_eq!(shared.workspaces[1].rect, layout::Rect::new(51, 1, 49, 24));
+    model.apply(Action::HideWorkspace, 24).unwrap();
+    assert_eq!(compute(&mut model, 100, 25).tiles[0].rect.width, 100);
+    model.apply(Action::ShowAll, 24).unwrap();
+    let restored = compute(&mut model, 100, 25);
+    assert_eq!(
+        restored.tiles.iter().map(|t| t.rect.width).sum::<i32>() + 1,
+        100
+    );
 }

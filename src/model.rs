@@ -10,6 +10,7 @@ pub struct WindowId(pub u64);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
+    Auto,
     Fraction(u16, u16),
     Cells(u16),
 }
@@ -17,6 +18,7 @@ pub enum Width {
 impl Width {
     pub fn cells(self, parent: i32) -> i32 {
         match self {
+            Self::Auto => parent.max(12),
             Self::Fraction(n, d) if n == d => parent.max(12),
             Self::Fraction(n, d) => ((parent - 1).max(0) * i32::from(n) / i32::from(d)).max(12),
             Self::Cells(cells) => i32::from(cells).max(12),
@@ -181,6 +183,9 @@ impl Model {
             model.focused = Some(id);
             model.spawn(fixture);
             model.spawn(Fixture::Shell);
+            for column in &mut model.current_mut().unwrap().columns {
+                column.width = Width::Fraction(1, 2);
+            }
             let workspace = model.current_mut().unwrap();
             workspace.focused = Some(workspace.columns[0].id);
         }
@@ -226,7 +231,7 @@ impl Model {
             id: ColumnId(self.id()),
             focused: window.id,
             windows: vec![window],
-            width: Width::Fraction(1, 2),
+            width: Width::Auto,
             saved_width: None,
             vertical_offset: 0,
         };
@@ -243,6 +248,7 @@ impl Model {
                     ensure!(n > 0 && d > 0 && n <= d, "invalid width fraction")
                 }
                 Width::Cells(n) => ensure!((12..=400).contains(&n), "cell width must be 12..400"),
+                Width::Auto => {}
             },
             Action::Column(n)
             | Action::Window(n)

@@ -1,4 +1,4 @@
-use crate::model::{ColumnId, Model, Presentation, Scope, WindowId, WorkspaceId};
+use crate::model::{ColumnId, Model, Presentation, Scope, Width, WindowId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,6 +131,32 @@ pub fn heights(weights: &[u32], height: i32, minimum: i32) -> Vec<i32> {
     result
 }
 
+fn widths(specs: &[Width], parent: i32) -> Vec<i32> {
+    let automatic = specs.iter().filter(|w| **w == Width::Auto).count() as i32;
+    let fixed: i32 = specs
+        .iter()
+        .filter(|w| **w != Width::Auto)
+        .map(|w| w.cells(parent))
+        .sum();
+    let remaining = (parent - specs.len().saturating_sub(1) as i32 - fixed).max(0);
+    let mut extra = if automatic > 0 {
+        remaining % automatic
+    } else {
+        0
+    };
+    specs
+        .iter()
+        .map(|width| {
+            if *width != Width::Auto {
+                return width.cells(parent);
+            }
+            let bonus = i32::from(extra > 0);
+            extra = (extra - 1).max(0);
+            (remaining / automatic + bonus).max(12)
+        })
+        .collect()
+}
+
 pub fn compute(
     model: &mut Model,
     width: u16,
@@ -171,17 +197,27 @@ pub fn compute(
     }
     let mut starts = Vec::new();
     let mut cursor: i32 = 0;
-    for id in &model.shown {
-        let ws = model.workspace(*id).unwrap();
+    let outer_specs: Vec<_> = model
+        .shown
+        .iter()
+        .map(|id| model.workspace(*id).unwrap().width)
+        .collect();
+    let outer_widths = widths(&outer_specs, viewport.width);
+    for (id, allocated) in model.shown.iter().zip(outer_widths) {
         let workspace_width = if model.scope == Scope::Workspace(*id) {
             viewport.width
         } else {
-            ws.width.cells(viewport.width)
+            allocated
         };
         starts.push((*id, cursor, workspace_width));
         cursor = cursor.saturating_add(workspace_width).saturating_add(1);
     }
     if model.scope == Scope::Overview {
+        if outer_specs.contains(&Width::Auto) {
+            model.outer_offset = model
+                .outer_offset
+                .clamp(0, (cursor - 1 - viewport.width).max(0));
+        }
         if let Some((_, start, size)) = starts.iter().find(|(id, _, _)| Some(*id) == model.focused)
         {
             model.outer_offset = reveal(*start, *size, viewport.width, model.outer_offset, false);
@@ -224,10 +260,19 @@ pub fn compute(
         }
         let mut column_starts = Vec::new();
         let mut column_x: i32 = 0;
-        for column in &workspace.columns {
-            let column_width = column.width.cells(workspace_width);
+        let column_specs: Vec<_> = workspace
+            .columns
+            .iter()
+            .map(|column| column.width)
+            .collect();
+        for column_width in widths(&column_specs, workspace_width) {
             column_starts.push((column_x, column_width));
             column_x = column_x.saturating_add(column_width).saturating_add(1);
+        }
+        if column_specs.contains(&Width::Auto) && !always_center && !workspace.center_requested {
+            workspace.offset = workspace
+                .offset
+                .clamp(0, (column_x - 1 - workspace_width).max(0));
         }
         if let Some(index) = workspace.column_index() {
             let (start, size) = column_starts[index];

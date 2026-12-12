@@ -28,14 +28,18 @@ There is no extended-feature negotiation through terminfo.
 ## Layout
 
 Workspaces form an outer horizontal strip. Columns form an independent strip inside each workspace.
-Workspace and column widths remain stable when more workspaces or columns appear.
-Showing a workspace does not guarantee that it fits in the current viewport.
-Use `weave workspace width NAME 1/2` to size two workspaces for a shared view.
-Use `weave workspace focus NAME` to bring a workspace into view.
+Automatic widths divide available space between displayed workspaces and between columns in each workspace.
+The first terminal fills the view. Opening, closing, hiding, showing, or moving terminals recalculates their widths.
+Vertical stacks share the available height according to their height weights.
 
-The initial workspace fills the viewport. New workspaces default to half its width.
-Columns default to half their workspace width. A single shell can therefore leave unused space.
-`weave column maximize` toggles the focused column's full width.
+Explicit cell and proportional widths override automatic sizing for the selected column or workspace.
+Other automatic widths share the remaining space.
+Use `weave column width auto` or `weave workspace width NAME auto` to restore automatic sizing.
+Maximize and zoom temporarily override the allocation. Restoring returns to the current layout.
+
+Columns and workspaces have a minimum width of 12 cells.
+When the available space cannot fit those minimum widths or explicit widths, the strip scrolls to the focused item.
+Background workspaces and hidden windows keep their last PTY size until they are displayed.
 
 ## Resource limits
 
@@ -66,6 +70,12 @@ Busy views can use substantial bandwidth. Lower `fps` and enable `reduced_motion
 
 ## Known TUI defects
 
-- An unmatched quote in command entry exits the client. Reattach to resume the session.
 - Modified Delete, Insert, PageUp, PageDown, and function keys lose their modifiers during forwarding.
-- In-app help omits the first bindings. Use `weave help` or the README binding table.
+
+## Text and accessibility
+
+Navigation labels and overlay text clip on grapheme boundaries and use terminal cell widths.
+Arabic and Hebrew remain in logical order. Weave does not implement BiDi reordering or shaping.
+Their appearance depends on the outer terminal. Emoji widths can vary between terminals.
+Screen-reader support for the full-screen client is limited. Use `weave snapshot NAME`
+or JSON management commands for structured output.

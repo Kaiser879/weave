@@ -38,7 +38,7 @@ weave list | info | exits | end NAME | shutdown
 weave workspace new NAME
 weave workspace list | rename OLD NEW | show [NAME...]
 weave workspace hide NAME | focus NAME | move NAME left|right
-weave workspace present NAME tiled|focused | width NAME 1/2
+weave workspace present NAME tiled|focused | width NAME auto|1/2
 weave workspace delete NAME [--terminate]
 weave window spawn [--workspace NAME] [--cwd PATH] -- PROGRAM [ARGS...]
 weave window list | focus tID | hide [--window tID] | show tID
@@ -46,7 +46,7 @@ weave window move tID WORKSPACE [--follow]
 weave window close [--window tID] [--force]
 weave column focus left|right | move left|right
 weave column consume | expel | center | maximize
-weave column width 1/3|1/2|1/1|CELLS | width --preset next
+weave column width auto|1/3|1/2|1/1|CELLS | width --preset next
 weave window focus up|down | move up|down | height +1|-1
 weave view zoom|workspace-zoom|restore|present|show-all
 weave scroll LINES | live
@@ -64,7 +64,7 @@ Ctrl+b prefix (configurable):
  P presentation   x close  a show all   b hide workspace
  w picker      p palette   : command    ? help
  u copy/scroll (PgUp/PgDn, Esc live)     d detach
- R reduced motion  T theme  f chrome
+ R reduced motion  T theme  f chrome  B sidebar
  Double prefix sends one literal prefix. Ctrl+C goes to the application.
  Paste goes to its original window. Esc dismisses overlays.
 
@@ -285,6 +285,7 @@ impl Drop for Guard {
 enum Overlay {
     None,
     Picker,
+    Navigator,
     Palette,
     Help,
     Command,
@@ -306,6 +307,9 @@ const PALETTE: &[(&str, &str)] = &[
     ("Show all workspaces", "show-all"),
 ];
 fn interactive(name: &str, takeover: bool) -> Result<()> {
+    if std::env::var("TERM").as_deref() == Ok("dumb") {
+        return snapshot(&["snapshot".into(), name.into()]);
+    }
     ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "attach needs a terminal; use snapshot for noninteractive output"
@@ -368,7 +372,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                             .get(selected)
                             .map(|(_, id)| id.clone());
                         grid = Some(new);
-                        if overlay == Overlay::Picker {
+                        if matches!(overlay, Overlay::Picker | Overlay::Navigator) {
                             let updated = entries(&overlay, &query, grid.as_ref());
                             selected = target
                                 .and_then(|target| updated.iter().position(|(_, id)| *id == target))
@@ -387,7 +391,15 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
             }
             if redraw {
                 if let Some(grid) = &grid {
-                    draw(grid, &overlay, &query, selected, prefix, &notice)?;
+                    draw(
+                        grid,
+                        &overlay,
+                        &query,
+                        selected,
+                        prefix,
+                        &notice,
+                        config.ascii,
+                    )?;
                 }
                 redraw = false;
             }
@@ -417,6 +429,12 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                     },
                 )?,
                 Event::Paste(text) => {
+                    if !matches!(overlay, Overlay::None | Overlay::Help) {
+                        query.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
+                        selected = 0;
+                        redraw = true;
+                        continue;
+                    }
                     if overlay == Overlay::None && !copy {
                         let target = grid.as_ref().and_then(|g| g.focused);
                         if let Some(target) = target {
@@ -444,6 +462,22 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                 }
                 Event::Mouse(mouse) => {
                     if overlay == Overlay::None && !prefix && !copy {
+                        if mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                            if let Some(nav) = grid.as_ref().and_then(|g| {
+                                g.navigation.iter().find(|r| {
+                                    mouse.column >= r.x
+                                        && mouse.row >= r.y
+                                        && mouse.column - r.x < r.width
+                                        && mouse.row - r.y < r.height
+                                })
+                            }) {
+                                if let Err(e) = command(Some(name.into()), None, nav.args.clone()) {
+                                    notice = e.to_string();
+                                }
+                                redraw = true;
+                                continue;
+                            }
+                        }
                         let (button, release) = match mouse.kind {
                             MouseEventKind::Down(b) => (mouse_button(b), false),
                             MouseEventKind::Up(b) => (mouse_button(b), true),
@@ -488,27 +522,57 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                             continue;
                         }
                         if overlay == Overlay::Help {
+                            match key.code {
+                                KeyCode::Down | KeyCode::PageDown => {
+                                    selected = (selected + 1).min(9)
+                                }
+                                KeyCode::Up | KeyCode::PageUp => {
+                                    selected = selected.saturating_sub(1)
+                                }
+                                _ => {}
+                            }
                             continue;
                         }
                         if key.code == KeyCode::Backspace {
-                            query.pop();
+                            let boundary =
+                                unicode_segmentation::UnicodeSegmentation::grapheme_indices(
+                                    query.as_str(),
+                                    true,
+                                )
+                                .next_back()
+                                .map(|(i, _)| i);
+                            if let Some(index) = boundary {
+                                query.truncate(index);
+                            }
                             selected = 0;
                             continue;
                         }
                         let entries = entries(&overlay, &query, grid.as_ref());
                         match key.code {
-                            KeyCode::Down => {
+                            KeyCode::Down | KeyCode::Tab => {
                                 selected = (selected + 1).min(entries.len().saturating_sub(1));
                             }
-                            KeyCode::Up => selected = selected.saturating_sub(1),
+                            KeyCode::Up | KeyCode::BackTab => selected = selected.saturating_sub(1),
+                            KeyCode::Home => selected = 0,
+                            KeyCode::End => selected = entries.len().saturating_sub(1),
                             KeyCode::Enter => {
                                 let outcome = if overlay == Overlay::Command {
-                                    let args = shell_words::split(&query)?;
-                                    command(Some(name.into()), None, args).map(|_| ())
+                                    shell_words::split(&query)
+                                        .map_err(anyhow::Error::from)
+                                        .and_then(|args| {
+                                            command(Some(name.into()), None, args).map(|_| ())
+                                        })
                                 } else if let Some((_, target)) =
                                     entries.get(selected.min(entries.len().saturating_sub(1)))
                                 {
-                                    if overlay == Overlay::Picker {
+                                    if overlay == Overlay::Navigator {
+                                        command(
+                                            Some(name.into()),
+                                            None,
+                                            shell_words::split(target)?,
+                                        )
+                                        .map(|_| ())
+                                    } else if overlay == Overlay::Picker {
                                         command(
                                             Some(name.into()),
                                             None,
@@ -583,6 +647,23 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                     }
                     if prefix {
                         prefix = false;
+                        notice.clear();
+                        if key.code == KeyCode::Tab {
+                            overlay = Overlay::Navigator;
+                            query.clear();
+                            let target = grid
+                                .as_ref()
+                                .and_then(|g| g.focused)
+                                .map(|id| format!("window focus t{}", id.0));
+                            selected = target
+                                .and_then(|target| {
+                                    entries(&overlay, &query, grid.as_ref())
+                                        .iter()
+                                        .position(|(_, id)| *id == target)
+                                })
+                                .unwrap_or(0);
+                            continue;
+                        }
                         if let KeyCode::Char(c) = key.code {
                             match c {
                                 'd' => {
@@ -599,7 +680,10 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                                     query.clear();
                                     selected = 0;
                                 }
-                                '?' => overlay = Overlay::Help,
+                                '?' => {
+                                    overlay = Overlay::Help;
+                                    selected = 0;
+                                }
                                 ':' => {
                                     overlay = Overlay::Command;
                                     query.clear();
@@ -608,10 +692,11 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                                     ipc::send(&mut stream, &Request::Scroll { lease, lines: 20 })?;
                                     copy = true;
                                 }
-                                'R' | 'T' | 'f' => {
+                                'R' | 'T' | 'f' | 'B' => {
                                     let option = match c {
                                         'R' => "motion",
                                         'T' => "theme",
+                                        'B' => "sidebar",
                                         _ => "chrome",
                                     };
                                     if let Err(e) = command(
@@ -757,7 +842,16 @@ fn encode_key(key: KeyEvent, mode: u32) -> Vec<u8> {
 }
 fn entries(overlay: &Overlay, query: &str, grid: Option<&Grid>) -> Vec<(String, String)> {
     let q = query.to_lowercase();
-    if *overlay == Overlay::Picker {
+    if *overlay == Overlay::Navigator {
+        grid.map(|g| {
+            g.navigation
+                .iter()
+                .filter(|r| r.label.to_lowercase().contains(&q))
+                .map(|r| (r.label.replace("> ", "  "), r.args.join(" ")))
+                .collect()
+        })
+        .unwrap_or_default()
+    } else if *overlay == Overlay::Picker {
         grid.map(|g| {
             g.workspaces
                 .iter()
@@ -792,6 +886,7 @@ fn draw(
     selected: usize,
     prefix: bool,
     notice: &str,
+    ascii: bool,
 ) -> Result<()> {
     let mut out = io::BufWriter::new(io::stdout());
     write!(out, "\x1b[?2026h")?;
@@ -809,7 +904,8 @@ fn draw(
             if cell.spacer {
                 continue;
             }
-            let style = (&cell.fg, &cell.bg, cell.attrs);
+            let attrs = cell.attrs | if *overlay != Overlay::None { 16 } else { 0 };
+            let style = (&cell.fg, &cell.bg, attrs);
             if previous != Some(style) {
                 queue!(
                     out,
@@ -826,7 +922,7 @@ fn draw(
                     (32, Attribute::CrossedOut),
                     (64, Attribute::Hidden),
                 ] {
-                    if cell.attrs & bit != 0 {
+                    if attrs & bit != 0 {
                         queue!(out, SetAttribute(attribute))?;
                     }
                 }
@@ -835,46 +931,190 @@ fn draw(
             queue!(out, Print(&cell.text))?;
         }
     }
-    if *overlay != Overlay::None {
-        let mut lines = if *overlay == Overlay::Help {
-            HELP.lines().skip(30).map(str::to_owned).collect::<Vec<_>>()
-        } else {
-            let title = if *overlay == Overlay::Picker {
-                "Workspaces"
-            } else if *overlay == Overlay::Command {
-                "Command"
-            } else {
-                "Actions"
-            };
-            let mut lines = vec![format!("{title} / Esc closes"), format!("> {query}")];
-            if *overlay != Overlay::Command {
-                let entries = entries(overlay, query, Some(grid));
-                let cap = usize::from(grid.height.saturating_sub(7)).max(1);
-                let start = selected.saturating_sub(cap - 1);
-                lines.extend(entries.iter().enumerate().skip(start).take(cap).map(
-                    |(i, (label, _))| format!("{} {label}", if i == selected { ">" } else { " " }),
-                ));
-            }
-            lines
+    if *overlay != Overlay::None && grid.width >= 16 && grid.height >= 6 {
+        let help = [
+            "n  New terminal          x  Close terminal",
+            "h/l  Focus column        j/k  Focus in stack",
+            "H/L  Switch workspace    Tab  Navigator",
+            ",/.  Stack / unstack     s  Cycle width",
+            "m  Maximize column       c  Center column",
+            "z/Z  Zoom pane / space   r  Restore",
+            "p  Actions               :  Command",
+            "u  Scrollback            d  Detach",
+            "B  Toggle sidebar        T  Cycle theme",
+            "R  Reduced motion        f  Toggle frames",
+        ];
+        let title = match overlay {
+            Overlay::Picker => "Workspaces",
+            Overlay::Navigator => "Navigate terminals",
+            Overlay::Command => "Command",
+            Overlay::Help => "Keyboard shortcuts",
+            _ => "Actions",
         };
-        lines.truncate(usize::from(grid.height.saturating_sub(2)));
-        let w = grid.width.saturating_sub(4).min(72);
+        let found = entries(overlay, query, Some(grid));
+        let cap = usize::from(grid.height.saturating_sub(10)).max(1);
+        let mut lines: Vec<(String, bool)> = vec![];
+        if *overlay == Overlay::Help {
+            lines.extend(
+                help.iter()
+                    .skip(selected)
+                    .take(cap)
+                    .map(|s| ((*s).into(), false)),
+            );
+        } else {
+            lines.push((format!("> {query}_"), false));
+            if *overlay != Overlay::Command {
+                let start = selected.saturating_sub(cap.saturating_sub(2));
+                if found.is_empty() {
+                    lines.push(("No matches".into(), false));
+                }
+                for (i, (label, _)) in found
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .take(cap.saturating_sub(1).max(1))
+                {
+                    lines.push((
+                        format!("{} {label}", if i == selected { ">" } else { " " }),
+                        i == selected,
+                    ));
+                }
+            }
+        }
+        let w = grid.width.saturating_sub(6).min(68);
+        let h = (lines.len() as u16 + 5).min(grid.height - 2);
         let x = (grid.width - w) / 2;
-        let y = grid.height.saturating_sub(lines.len() as u16) / 2;
-        for (i, line) in lines.iter().enumerate() {
+        let y = (grid.height - h) / 2;
+        let light = matches!(
+            grid.cells.first().map(|c| &c.bg),
+            Some(Paint::Rgb(239, 242, 247))
+        );
+        let indexed = matches!(grid.cells.first().map(|c| &c.bg), Some(Paint::Default));
+        let bg = if indexed {
+            Color::Reset
+        } else if light {
+            Color::Rgb {
+                r: 246,
+                g: 248,
+                b: 251,
+            }
+        } else {
+            Color::Rgb {
+                r: 25,
+                g: 31,
+                b: 43,
+            }
+        };
+        let fg = if indexed {
+            Color::AnsiValue(7)
+        } else if light {
+            Color::Rgb {
+                r: 35,
+                g: 43,
+                b: 58,
+            }
+        } else {
+            Color::Rgb {
+                r: 209,
+                g: 218,
+                b: 234,
+            }
+        };
+        let accent = if indexed {
+            Color::AnsiValue(6)
+        } else if light {
+            Color::Rgb {
+                r: 22,
+                g: 100,
+                b: 135,
+            }
+        } else {
+            Color::Rgb {
+                r: 112,
+                g: 211,
+                b: 218,
+            }
+        };
+        let highlight = if indexed {
+            Color::AnsiValue(4)
+        } else if light {
+            Color::Rgb {
+                r: 210,
+                g: 227,
+                b: 238,
+            }
+        } else {
+            Color::Rgb {
+                r: 33,
+                g: 55,
+                b: 68,
+            }
+        };
+        let write_line = |out: &mut io::BufWriter<io::Stdout>,
+                          row: u16,
+                          value: &str,
+                          selected: bool|
+         -> Result<()> {
+            let value = crate::text::fit(value, usize::from(w - 4));
+            let value = if ascii {
+                crate::text::ascii(&value)
+            } else {
+                value
+            };
             queue!(
                 out,
-                cursor::MoveTo(x, y + i as u16),
+                cursor::MoveTo(x + 2, row),
                 SetAttribute(Attribute::Reset),
-                SetForegroundColor(Color::White),
-                SetBackgroundColor(Color::DarkBlue),
-                Print(format!(
-                    "{:<width$}",
-                    line.chars().take(usize::from(w)).collect::<String>(),
-                    width = usize::from(w)
-                ))
+                SetBackgroundColor(if selected { highlight } else { bg }),
+                SetForegroundColor(if selected { accent } else { fg }),
+                Print(format!("{value:<width$}", width = usize::from(w - 4)))
+            )?;
+            Ok(())
+        };
+        for row in y..y + h {
+            queue!(
+                out,
+                cursor::MoveTo(x, row),
+                SetAttribute(Attribute::Reset),
+                SetBackgroundColor(bg),
+                SetForegroundColor(accent),
+                Print(" ".repeat(usize::from(w)))
             )?;
         }
+        let (tl, tr, bl, br, horizontal, vertical) = if ascii {
+            ("+", "+", "+", "+", "-", "|")
+        } else {
+            ("╭", "╮", "╰", "╯", "─", "│")
+        };
+        queue!(
+            out,
+            cursor::MoveTo(x, y),
+            SetForegroundColor(accent),
+            Print(format!("{tl}{}{tr}", horizontal.repeat(usize::from(w - 2)))),
+            cursor::MoveTo(x, y + h - 1),
+            Print(format!("{bl}{}{br}", horizontal.repeat(usize::from(w - 2))))
+        )?;
+        for row in y + 1..y + h - 1 {
+            queue!(
+                out,
+                cursor::MoveTo(x, row),
+                Print(vertical),
+                cursor::MoveTo(x + w - 1, row),
+                Print(vertical)
+            )?;
+        }
+        write_line(&mut out, y + 1, &format!("{title} / Esc closes"), true)?;
+        for (i, (line, active)) in lines.iter().take(usize::from(h - 5)).enumerate() {
+            write_line(&mut out, y + 3 + i as u16, line, *active)?;
+        }
+        let hint = if *overlay == Overlay::Help {
+            "Prefix then action. Up/Down scroll. Esc closes."
+        } else if *overlay == Overlay::Command {
+            "Enter runs command. Esc cancels."
+        } else {
+            "Up/Down select   Enter open   Esc close"
+        };
+        write_line(&mut out, y + h - 2, hint, false)?;
     }
     if prefix || !notice.is_empty() {
         let text = if prefix {

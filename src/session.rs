@@ -77,7 +77,6 @@ impl Session {
         let workspace = result.create_workspace("main")?;
         result.model.shown.push(workspace);
         result.model.focused = Some(workspace);
-        result.model.current_mut().unwrap().width = Width::Fraction(1, 1);
         result.spawn(workspace, &[], socket, cwd, true)?;
         result.reflow(true)?;
         Ok(result)
@@ -93,13 +92,25 @@ impl Session {
         self.model.repair_scope();
         self.model.validate()?;
         let chrome = self.chrome();
+        let sidebar = crate::ui::sidebar_width(&self.config, self.size.0, self.size.1);
+        let footer = crate::ui::footer_height(&self.config, self.size.1);
         self.layout = layout::compute(
             &mut self.model,
-            self.size.0,
-            self.size.1,
+            self.size.0 - sidebar,
+            self.size.1 - footer,
             chrome,
             self.config.always_center,
         );
+        self.layout.width = self.size.0;
+        self.layout.height = self.size.1;
+        for tile in &mut self.layout.tiles {
+            tile.rect.x += i32::from(sidebar);
+            tile.clip.x += i32::from(sidebar);
+        }
+        for workspace in &mut self.layout.workspaces {
+            workspace.rect.x += i32::from(sidebar);
+            workspace.clip.x += i32::from(sidebar);
+        }
         for tile in &self.layout.tiles {
             let rect = self.layout.chrome.content(tile.rect);
             let size = (rect.width.max(2) as u16, rect.height.max(1) as u16);
@@ -139,7 +150,7 @@ impl Session {
             name: name.into(),
             columns: vec![],
             focused: None,
-            width: Width::Fraction(1, 2),
+            width: Width::Auto,
             presentation: Presentation::Tiled,
             offset: 0,
             center_requested: false,
@@ -528,6 +539,7 @@ impl Session {
         let mut result = json!({"ok":true});
         match words.as_slice() {
             ["appearance", option] => match *option {
+                "sidebar" => self.config.sidebar = !self.config.sidebar,
                 "motion" => {
                     self.config.reduced_motion = !self.config.reduced_motion;
                     self.motion.reduced = self.config.reduced_motion;
@@ -846,7 +858,7 @@ impl Session {
                 ""
             },
         );
-        let (bg, text, muted, focus) = match self.config.theme.as_str() {
+        let (bg, text, muted, mut focus) = match self.config.theme.as_str() {
             "light" => (
                 Paint::Rgb(246, 244, 238),
                 Paint::Rgb(33, 39, 49),
@@ -868,10 +880,17 @@ impl Session {
             _ => (
                 Paint::Rgb(20, 23, 29),
                 Paint::Rgb(230, 227, 218),
-                Paint::Rgb(120, 130, 145),
-                Paint::Rgb(102, 150, 255),
+                Paint::Rgb(87, 104, 130),
+                Paint::Rgb(112, 211, 218),
             ),
         };
+        if let Paint::Rgb(r, g, b) = focus {
+            let strength = self.motion.emphasis(Instant::now());
+            let blend = |channel: u8| {
+                (f64::from(channel) + (255.0 - f64::from(channel)) * strength * 0.55).round() as u8
+            };
+            focus = Paint::Rgb(blend(r), blend(g), blend(b));
+        }
         let mut grid = Grid {
             width: self.size.0,
             height: self.size.1,
@@ -895,6 +914,7 @@ impl Session {
             mode: 0,
             focused: self.copy.or_else(|| self.model.focused_window()),
             regions: vec![],
+            navigation: vec![],
             workspaces: self
                 .model
                 .workspaces
@@ -988,7 +1008,11 @@ impl Session {
                         " "
                     },
                     format_args!("t{}", tile.window.0),
-                    job.runtime.title().unwrap_or(&job.title)
+                    if job.title.ends_with("sh") {
+                        job.title.as_str()
+                    } else {
+                        job.runtime.title().unwrap_or(&job.title)
+                    }
                 );
                 let clip = tile
                     .rect
@@ -1005,7 +1029,14 @@ impl Session {
                     if clip.contains(x, tile.rect.y) {
                         let cell = &mut grid.cells
                             [tile.rect.y as usize * usize::from(grid.width) + x as usize];
-                        cell.text = if self.config.ascii { "-" } else { "─" }.into();
+                        cell.text = if self.config.ascii {
+                            "-"
+                        } else if Some(tile.window) == grid.focused {
+                            "━"
+                        } else {
+                            "─"
+                        }
+                        .into();
                     }
                 }
                 for (i, c) in title
@@ -1028,49 +1059,16 @@ impl Session {
                 }
             }
         }
-        if grid.height > 2 {
-            let names = self
-                .model
-                .workspaces
-                .iter()
-                .map(|w| {
-                    format!(
-                        "{}{}:{}",
-                        if self.model.focused == Some(w.id) {
-                            "*"
-                        } else if self.model.shown.contains(&w.id) {
-                            "+"
-                        } else {
-                            "-"
-                        },
-                        w.name,
-                        if w.presentation == Presentation::Focused {
-                            "one"
-                        } else {
-                            "tile"
-                        }
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("  ");
-            let label = if let Some(id) = self.copy {
-                format!(
-                    " weave / {}  COPY t{} / PgUp PgDn · Esc returns live",
-                    self.name, id.0
-                )
-            } else {
-                format!(" weave / {}  {}  | Prefix+? help", self.name, names)
-            };
-            for (x, cell) in grid.cells[..usize::from(grid.width)].iter_mut().enumerate() {
-                *cell = Cell {
-                    text: label.chars().nth(x).unwrap_or(' ').to_string(),
-                    fg: focus.clone(),
-                    bg: bg.clone(),
-                    attrs: 0,
-                    wide: false,
-                    spacer: false,
-                };
-            }
+        let titles: Vec<_> = self
+            .jobs
+            .iter()
+            .map(|(id, j)| (*id, j.title.clone()))
+            .collect();
+        if self.copy.is_none() {
+            crate::ui::decorate(&mut grid, &self.model, &self.config, &self.name, &titles);
+        } else if grid.height > 2 {
+            let label = format!(" weave / {}  COPY / PgUp PgDn  Esc returns live", self.name);
+            crate::ui::text(&mut grid, (0, 0), self.size.0, &label, &focus, &bg, true);
         }
         grid
     }
@@ -1128,6 +1126,9 @@ fn direction_delta(direction: &str) -> Result<i32> {
     }
 }
 fn parse_width(value: &str) -> Result<Width> {
+    if value == "auto" {
+        return Ok(Width::Auto);
+    }
     if let Some((n, d)) = value.split_once('/') {
         let (n, d): (u16, u16) = (n.parse()?, d.parse()?);
         ensure!(n > 0 && d > 0 && n <= d, "invalid width fraction");

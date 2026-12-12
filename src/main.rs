@@ -12,6 +12,8 @@ mod render;
 mod runtime;
 mod server;
 mod session;
+mod text;
+mod ui;
 mod wire;
 
 fn main() -> std::process::ExitCode {

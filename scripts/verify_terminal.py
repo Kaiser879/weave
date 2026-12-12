@@ -147,7 +147,7 @@ def run(binary, output, ssh):
             terminal.resize(100,30);terminal.key('\x02R');terminal.pump(.3)
             print('PASS four themes, reduced motion, narrow and minimum terminal dimensions',flush=True)
 
-            terminal.key('\x02?');terminal.wait('prefix')
+            terminal.key('\x02?');terminal.wait('Keyboard shortcuts')
             terminal.key('\x1b')
             terminal.key('\x02w');terminal.wait('Workspaces / Esc')
             terminal.capture(output/('ssh-picker' if ssh else 'local-picker'))
@@ -168,7 +168,7 @@ def run(binary, output, ssh):
             mouse_program="import os,tty; tty.setraw(0); os.write(1,b'\\x1b[?1000h\\x1b[?1006hMOUSE_READY'); data=b''\nwhile not data.endswith(b'M'): data+=os.read(0,1)\nos.write(1,b'\\r\\nMOUSE_HEX:'+data.hex().encode()); os.read(0,1)"
             mouse_job=json.loads(cmd('window','spawn','--','python3','-u','-c',mouse_program))
             cmd('view','zoom');terminal.pump(.3);terminal.wait('MOUSE_READY')
-            terminal.key('\x1b[<0;5;5M');terminal.wait('MOUSE_HEX:1b5b3c303b343b334d')
+            terminal.key('\x1b[<0;29;5M');terminal.wait('MOUSE_HEX:1b5b3c303b343b334d')
             cmd('window','close','--window',mouse_job['id'],'--force');cmd('view','restore');terminal.pump(.2)
             print('PASS application mouse report uses rendered tile-local coordinates',flush=True)
             if ssh:

@@ -116,6 +116,18 @@ pub struct Grid {
     pub focused: Option<WindowId>,
     pub workspaces: Vec<(u64, String, usize)>,
     pub regions: Vec<HitRegion>,
+    #[serde(default)]
+    pub navigation: Vec<Navigation>,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Navigation {
+    #[serde(default)]
+    pub label: String,
+    pub x: u16,
+    pub y: u16,
+    pub width: u16,
+    pub height: u16,
+    pub args: Vec<String>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HitRegion {
@@ -269,6 +281,7 @@ mod tests {
             focused: None,
             workspaces: vec![],
             regions: vec![],
+            navigation: vec![],
         };
         let bytes = serde_json::to_vec(&grid).unwrap();
         assert!(bytes.len() < 512);

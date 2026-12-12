@@ -44,8 +44,11 @@ impl Motion {
             .map(|tile| {
                 let from = old.get(&tile.window).cloned().unwrap_or_else(|| {
                     let mut start = tile.clone();
-                    start.rect.x += tile.rect.width / 3;
-                    start.rect.width = 1;
+                    let inset = (tile.rect.width / 10).max(1);
+                    start.rect.x += inset;
+                    start.rect.y += 2;
+                    start.rect.width = (tile.rect.width - inset * 2).max(1);
+                    start.rect.height = (tile.rect.height - 2).max(1);
                     start
                 });
                 (
@@ -77,7 +80,9 @@ impl Motion {
                 / self.duration.as_secs_f64())
             .min(1.0)
         };
-        let eased = 1.0 - (1.0 - t).powi(3);
+        // Critically damped spring, normalized to settle at the exact final cell.
+        let spring = |v: f64| 1.0 - (1.0 + 7.0 * v) * (-7.0 * v).exp();
+        let eased = spring(t) / spring(1.0);
         self.transitions
             .values()
             .map(|transition| {
@@ -87,6 +92,15 @@ impl Motion {
                 tile
             })
             .collect()
+    }
+
+    pub fn emphasis(&self, now: Instant) -> f64 {
+        if !self.active(now) || self.duration.is_zero() {
+            return 0.0;
+        }
+        (1.0 - now.saturating_duration_since(self.started).as_secs_f64()
+            / self.duration.as_secs_f64())
+        .max(0.0)
     }
 
     pub fn present(&mut self, now: Instant) -> Vec<Tile> {
