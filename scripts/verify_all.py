@@ -19,7 +19,9 @@ def main():
     if args.captures_python:
         for options in [[],['--ssh']]:commands.append([args.captures_python,'scripts/verify_terminal.py','--binary','target/release/weave',*options])
     commands.append([sys.executable,'scripts/benchmark.py'])
-    with (ROOT/'docs/release-verification.txt').open('w') as log:
+    output = ROOT/'target/verification'
+    output.mkdir(parents=True, exist_ok=True)
+    with (output/'release-verification.txt').open('w') as log:
         def record(text):
             print(text,flush=True);log.write(text+'\n');log.flush()
         record('Started '+datetime.now(timezone.utc).isoformat())
@@ -45,7 +47,7 @@ def main():
             record(result.stdout.rstrip());record(result.stderr.rstrip())
             if result.returncode:return result.returncode
             record('PASS user-service unit syntax (service was not enabled)')
-        record('\nVERIFIED local release gate. Separate-host last-logout testing excluded by user. No host services or login policy changed.')
+        record('\nVERIFIED local release gate. Does not test final logout on a separate host or change host services or login policy.')
     return 0
 
 if __name__=='__main__':raise SystemExit(main())

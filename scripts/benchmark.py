@@ -89,5 +89,6 @@ def run(binary):
     return {'platform':platform.platform(),'cpu':next((line.split(':',1)[1].strip() for line in Path('/proc/cpuinfo').read_text().splitlines() if line.startswith('model name')),platform.processor()),'transport':'local Unix socket, full JSON snapshots, 30 fps, reduced motion','samples_per_scenario':12,'results':results}
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--binary',default='target/release/weave');parser.add_argument('--output',default='docs/benchmark.json');args=parser.parse_args()
-    result=run(str(Path(args.binary).resolve()));Path(args.output).write_text(json.dumps(result,indent=2)+'\n')
+    parser=argparse.ArgumentParser();parser.add_argument('--binary',default='target/release/weave');parser.add_argument('--output',default='target/verification/benchmark.json');args=parser.parse_args()
+    output=Path(args.output);output.parent.mkdir(parents=True,exist_ok=True)
+    result=run(str(Path(args.binary).resolve()));output.write_text(json.dumps(result,indent=2)+'\n')

@@ -252,7 +252,7 @@ def empty_workspace(directory):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", type=Path, default=ROOT / "docs/m1-captures")
+    parser.add_argument("--output", type=Path, default=ROOT / "target/verification/prototype-captures")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     for theme in ["charcoal", "light"]:

@@ -1,6 +1,0 @@
-window	workspace	column	x	y	width	height	pty_width	pty_height	clip_x	clip_y	clip_width	clip_height	inner_scroll_x	outer_scroll_x
-2	dev	3	-49	1	49	24	49	24	0	1	100	24	49	0
-4	dev	5	1	1	49	24	49	24	0	1	100	24	49	0
-11	dev	12	51	1	49	24	49	24	0	1	100	24	49	0
-7	ops	8	101	1	24	24	24	24	101	1	0	24	0	0
-9	ops	10	126	1	24	24	24	24	101	1	0	24	0	0

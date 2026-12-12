@@ -5,10 +5,7 @@ The daemon owns live PTYs and terminal screens. Detaching or losing a client kee
 applications running. Columns scroll horizontally, windows stack vertically, and
 multiple independently arranged workspaces can share the terminal.
 
-The live daemon, client and M2–M6 feature set are implemented. This is a release
-candidate: the separate-host last-logout gate remains unverified. See
-[release verification](docs/release-verification.md) for measured limits, evidence
-and compatibility boundaries. No reboot/crash recovery of applications is promised.
+See [limits and compatibility](docs/limits.md) for supported terminal behavior.
 
 ## Install and start
 
@@ -40,6 +37,8 @@ weave workspace rename main dev
 weave workspace new ops
 weave window spawn --workspace ops -- sh
 weave window spawn --workspace ops -- top
+weave workspace width dev 1/2
+weave workspace width ops 1/2
 weave workspace show dev ops
 weave workspace present ops focused
 weave window spawn --workspace dev -- nvim
@@ -81,7 +80,7 @@ management commands and Prefix+w remain available.
 
 `weave list`, `weave workspace list` and `weave window list` print JSON, including
 stable session (`sN`), workspace (`wN`), column (`cN`) and window (`tN`) IDs. Names
-accept 1–64 ASCII letters, digits, dash and underscore; ID-shaped names are reserved.
+accept 1 to 64 ASCII letters, digits, dash and underscore; ID-shaped names are reserved.
 IDs are scoped to the daemon lifetime. No metadata reconstruction is enabled.
 
 ```sh
@@ -188,33 +187,6 @@ Application colors and attributes pass through; theme colors affect chrome only.
 Minimum terminal size is 2x2 and maximum is 400x120; oversized clients use the top
 left supported area. Tiny terminals suppress frames before clipping content.
 
-## Verification and development
+## Development
 
-```sh
-cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-cargo test --locked -- --include-ignored # requires Neovim
-python3 scripts/verify_release.py
-```
-
-The Cargo integration suite runs the isolated daemon acceptance script. It creates
-its own temporary socket/config and cleans up its children. Real-terminal captures
-use an optional Python environment:
-
-```sh
-python3 -m venv .venv
-.venv/bin/pip install -r scripts/capture-requirements.txt
-.venv/bin/python scripts/verify_terminal.py
-.venv/bin/python scripts/verify_terminal.py --ssh
-```
-
-The SSH test starts an unprivileged isolated loopback sshd with temporary host/client
-keys and its own authorized-keys file. It does not change existing SSH configuration.
-It tests shell identity, unsaved Neovim state, actual input, disconnect/reconnect,
-resizing, overlays, paste and terminal cleanup. Captures go to `docs/release-captures`.
-
-The original M0/M1 tools remain available: `weave backend-probe [--editor]`,
-`weave prototype`, [prototype walkthrough](docs/m1-prototype.md), and
-[backend findings](docs/backend-feasibility.md). The complete design and acceptance
-matrix remain in [PLAN.md](PLAN.md).
+See [development commands and source map](docs/development.md).

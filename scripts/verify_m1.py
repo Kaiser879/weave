@@ -21,7 +21,8 @@ COMMANDS = [
 
 
 def main():
-    evidence = ROOT / "docs/m1-verification.txt"
+    evidence = ROOT / "target/verification/prototype-verification.txt"
+    evidence.parent.mkdir(parents=True, exist_ok=True)
     with evidence.open("w") as log:
         def record(text):
             print(text, flush=True)
@@ -50,8 +51,8 @@ def main():
         ]:
             command = [str(ROOT / "target/debug/weave"), "prototype", "--snapshot", size, "--geometry", *options]
             output = subprocess.check_output(command, cwd=ROOT, text=True, timeout=10)
-            (ROOT / f"docs/m1-captures/{name}.tsv").write_text(output)
-        record("\nVERIFIED local M0/M1 gates. Daemon and real-process layout integration remain M2+.")
+            (ROOT / f"target/verification/prototype-captures/{name}.tsv").write_text(output)
+        record("\nVERIFIED backend probes and prototype checks.")
     return 0
 
 

@@ -1,8 +1,0 @@
-*dev | h/l columns H/L w
-‹─ * dev / ╮ ╭─   ops /›
-│~/projects│ │service / 
-│$ cargo te│ │window 7 |
-│   Compili│ │----------
-│          │ │12:00:00  
-│running la│ │12:01:00  
-╰──────────╯ ╰──────────

@@ -226,7 +226,7 @@ def run(binary, output, ssh):
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('--binary',default='target/debug/weave')
-    parser.add_argument('--output',default='docs/release-captures')
+    parser.add_argument('--output',default='target/verification/terminal-captures')
     parser.add_argument('--ssh',action='store_true')
     args=parser.parse_args()
     run(str(Path(args.binary).resolve()),Path(args.output),args.ssh)
