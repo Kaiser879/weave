@@ -158,6 +158,19 @@ def run(binary, output, ssh):
             terminal.key('\x02n');terminal.pump(.4)
             terminal.key("printf 'SECOND_%s\\n' REAL\n");terminal.wait('SECOND_REAL')
             terminal.capture(output/('ssh-two-shells' if ssh else 'local-two-shells'))
+            browsing=json.loads(cmd('window','spawn','--','sh'))
+            terminal.pump(.3);terminal.key('\x02u');terminal.wait('COPY')
+            cmd('window','close','--window',browsing['id'],'--force');terminal.pump(.4)
+            terminal.key("printf 'SCROLL_%s\\n' RECOVERED\n");terminal.wait('SCROLL_RECOVERED')
+            print('PASS closing scrollback source restores typing without Escape',flush=True)
+            hidden=json.loads(cmd('window','spawn','--','sh'))
+            terminal.pump(.2);cmd('window','hide','--window',hidden['id']);terminal.pump(.2)
+            terminal.key('\x02\t');terminal.wait('Navigate terminals')
+            terminal.key(hidden['id']);terminal.wait('[hidden]');terminal.key('\r');terminal.pump(.3)
+            assert json.loads(cmd('info'))['focused']==hidden['id'],'navigator did not reveal hidden terminal'
+            assert any(w['pid']==hidden['pid'] and not w['hidden'] for w in json.loads(cmd('window','list')))
+            cmd('window','close','--window',hidden['id'],'--force');terminal.pump(.2)
+            print('PASS keyboard navigator reveals hidden terminal with the same process',flush=True)
             terminal.key('\x02h')
             terminal.key("printf 'PREFIX:'; stty -echo -icanon min 1; dd bs=1 count=1 2>/dev/null | od -An -tu1; stty echo icanon\n")
             terminal.pump(.2);terminal.key('\x02\x02');terminal.wait('   2')
@@ -165,6 +178,12 @@ def run(binary, output, ssh):
             terminal.key('\x1b[200~printf \'PASTE_%s\\n\' OK\n\x1b[201~');terminal.key('\r');terminal.wait('PASTE_OK')
             print('PASS literal prefix, Ctrl+C foreground job and bracketed paste',flush=True)
 
+            key_program="import os,tty; tty.setraw(0); os.write(1,b'KEY_READY'); data=b''\nwhile not data.endswith(b'~'): data+=os.read(0,1)\nos.write(1,b'\\r\\nKEY_HEX:'+data.hex().encode()); os.read(0,1)"
+            key_job=json.loads(cmd('window','spawn','--','python3','-u','-c',key_program))
+            cmd('view','zoom');terminal.pump(.3);terminal.wait('KEY_READY')
+            terminal.key('\x1b[3;5~');terminal.wait('KEY_HEX:1b5b333b357e')
+            cmd('window','close','--window',key_job['id'],'--force');cmd('view','restore');terminal.pump(.2)
+            print('PASS Ctrl+Delete reaches the application with its modifier',flush=True)
             mouse_program="import os,tty; tty.setraw(0); os.write(1,b'\\x1b[?1000h\\x1b[?1006hMOUSE_READY'); data=b''\nwhile not data.endswith(b'M'): data+=os.read(0,1)\nos.write(1,b'\\r\\nMOUSE_HEX:'+data.hex().encode()); os.read(0,1)"
             mouse_job=json.loads(cmd('window','spawn','--','python3','-u','-c',mouse_program))
             cmd('view','zoom');terminal.pump(.3);terminal.wait('MOUSE_READY')

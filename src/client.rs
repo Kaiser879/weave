@@ -355,7 +355,6 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
     let mut query = String::new();
     let mut selected = 0usize;
     let mut prefix = false;
-    let mut copy = false;
     let mut notice = String::new();
     let mut redraw = true;
     let result = (|| -> Result<()> {
@@ -423,6 +422,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
             if !event::poll(Duration::from_millis(16))? {
                 continue;
             }
+            let copy = grid.as_ref().is_some_and(|g| g.scrollback.is_some());
             match event::read()? {
                 Event::Resize(w, h) => ipc::send(
                     &mut stream,
@@ -621,7 +621,6 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         match key.code {
                             KeyCode::Esc | KeyCode::Char('q') => {
                                 ipc::send(&mut stream, &Request::Live { lease })?;
-                                copy = false;
                             }
                             KeyCode::PageUp => {
                                 ipc::send(&mut stream, &Request::Scroll { lease, lines: 20 })?
@@ -694,7 +693,6 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                                 }
                                 'u' => {
                                     ipc::send(&mut stream, &Request::Scroll { lease, lines: 20 })?;
-                                    copy = true;
                                 }
                                 'R' | 'T' | 'f' | 'B' => {
                                     let option = match c {
@@ -775,6 +773,11 @@ fn prefix_action(c: char) -> Option<Action> {
         _ => return None,
     })
 }
+fn key_modifier(modifiers: KeyModifiers) -> u8 {
+    1 + u8::from(modifiers.contains(KeyModifiers::SHIFT))
+        + 2 * u8::from(modifiers.contains(KeyModifiers::ALT))
+        + 4 * u8::from(modifiers.contains(KeyModifiers::CONTROL))
+}
 fn encode_key(key: KeyEvent, mode: u32) -> Vec<u8> {
     let application = mode & 1 != 0;
     let mut bytes = match key.code {
@@ -813,30 +816,43 @@ fn encode_key(key: KeyEvent, mode: u32) -> Vec<u8> {
                 KeyCode::Home => 'H',
                 _ => 'F',
             };
-            let modifier = 1
-                + u8::from(key.modifiers.contains(KeyModifiers::SHIFT))
-                + 2 * u8::from(key.modifiers.contains(KeyModifiers::ALT))
-                + 4 * u8::from(key.modifiers.contains(KeyModifiers::CONTROL));
+            let modifier = key_modifier(key.modifiers);
             if modifier > 1 {
                 format!("\x1b[1;{modifier}{final_byte}").into_bytes()
             } else {
                 format!("\x1b{}{final_byte}", if application { 'O' } else { '[' }).into_bytes()
             }
         }
-        KeyCode::Insert => b"\x1b[2~".to_vec(),
-        KeyCode::Delete => b"\x1b[3~".to_vec(),
-        KeyCode::PageUp => b"\x1b[5~".to_vec(),
-        KeyCode::PageDown => b"\x1b[6~".to_vec(),
+        KeyCode::Insert
+        | KeyCode::Delete
+        | KeyCode::PageUp
+        | KeyCode::PageDown
+        | KeyCode::F(5..=12) => {
+            let number = match key.code {
+                KeyCode::Insert => 2,
+                KeyCode::Delete => 3,
+                KeyCode::PageUp => 5,
+                KeyCode::PageDown => 6,
+                KeyCode::F(n) => [15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)],
+                _ => unreachable!(),
+            };
+            let modifier = key_modifier(key.modifiers);
+            if modifier > 1 {
+                format!("\x1b[{number};{modifier}~").into_bytes()
+            } else {
+                format!("\x1b[{number}~").into_bytes()
+            }
+        }
         KeyCode::BackTab => b"\x1b[Z".to_vec(),
-        KeyCode::F(n) => match n {
-            1..=4 => format!("\x1bO{}", (b'P' + n - 1) as char).into_bytes(),
-            5..=12 => format!(
-                "\x1b[{}~",
-                [15, 17, 18, 19, 20, 21, 23, 24][usize::from(n - 5)]
-            )
-            .into_bytes(),
-            _ => vec![],
-        },
+        KeyCode::F(n @ 1..=4) => {
+            let letter = char::from(b'P' + n - 1);
+            let modifier = key_modifier(key.modifiers);
+            if modifier > 1 {
+                format!("\x1b[1;{modifier}{letter}").into_bytes()
+            } else {
+                format!("\x1bO{letter}").into_bytes()
+            }
+        }
         _ => vec![],
     };
     if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Char(_)) {
@@ -1175,6 +1191,31 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_special_keys_preserve_modifiers() {
+        for (key, mods, expected) in [
+            (KeyCode::Delete, KeyModifiers::CONTROL, "\x1b[3;5~"),
+            (KeyCode::Insert, KeyModifiers::SHIFT, "\x1b[2;2~"),
+            (KeyCode::PageUp, KeyModifiers::ALT, "\x1b[5;3~"),
+            (
+                KeyCode::PageDown,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                "\x1b[6;6~",
+            ),
+            (KeyCode::F(1), KeyModifiers::SHIFT, "\x1b[1;2P"),
+            (KeyCode::F(4), KeyModifiers::CONTROL, "\x1b[1;5S"),
+            (KeyCode::F(5), KeyModifiers::ALT, "\x1b[15;3~"),
+            (
+                KeyCode::F(12),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+                "\x1b[24;7~",
+            ),
+            (KeyCode::Delete, KeyModifiers::NONE, "\x1b[3~"),
+            (KeyCode::F(1), KeyModifiers::NONE, "\x1bOP"),
+        ] {
+            assert_eq!(encode_key(KeyEvent::new(key, mods), 0), expected.as_bytes());
+        }
+    }
     #[test]
     fn encodes_application_input() {
         assert_eq!(

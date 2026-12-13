@@ -9,7 +9,7 @@ use alacritty_terminal::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const MAX_PACKET: usize = 16 * 1024 * 1024;
 pub const MAX_COLUMNS: u16 = 400;
 pub const MAX_ROWS: u16 = 120;
@@ -114,6 +114,8 @@ pub struct Grid {
     pub cursor: Option<(u16, u16)>,
     pub mode: u32,
     pub focused: Option<WindowId>,
+    #[serde(default)]
+    pub scrollback: Option<WindowId>,
     pub workspaces: Vec<(u64, String, usize)>,
     pub regions: Vec<HitRegion>,
     #[serde(default)]
@@ -283,6 +285,7 @@ mod tests {
             cursor: None,
             mode: 0,
             focused: None,
+            scrollback: None,
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],

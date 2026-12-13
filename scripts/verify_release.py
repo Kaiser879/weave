@@ -52,8 +52,8 @@ def run(binary):
             client = socket.socket(socket.AF_UNIX)
             client.settimeout(4)
             client.connect(env['WEAVE_SOCKET'])
-            send(client, {'Hello': {'version': 1}})
-            assert receive(client) == {'Hello': {'version': 1}}
+            send(client, {'Hello': {'version': 2}})
+            assert receive(client) == {'Hello': {'version': 2}}
             clients.append(client)
             return client
         def command(*args, session='main', origin=None, fail=False):
@@ -72,17 +72,21 @@ def run(binary):
             response = receive(client)
             assert 'Attached' in response, response
             return client, response['Attached']['lease']
-        def frame(client, predicate=lambda frame: True):
+        def frame(client, predicate=lambda frame: True, state=lambda grid: True):
             deadline = time.monotonic()+5
+            text = "<no frame>"
             while time.monotonic() < deadline:
-                result = receive(client)
+                try:
+                    result = receive(client)
+                except TimeoutError as error:
+                    raise AssertionError("frame predicate timed out; last frame:\n"+text) from error
                 assert 'Error' not in result, result
                 if 'Frame' in result:
                     grid = result['Frame']['grid']
                     palette,runs=grid['cells']
                     grid['cells']=[palette[index] for count,index in runs for _ in range(count)]
                     text = '\n'.join(''.join(c['text'] for c in grid['cells'][y*grid['width']:(y+1)*grid['width']] if not c['spacer']) for y in range(grid['height']))
-                    if predicate(text):
+                    if predicate(text) and state(grid):
                         return text, grid
             raise AssertionError('frame predicate deadline')
         def input_(client, lease, text):
@@ -92,6 +96,10 @@ def run(binary):
                 if (root/'daemon.sock').exists(): break
                 if daemon.poll() is not None: raise RuntimeError('daemon startup failed')
                 time.sleep(.01)
+            old = socket.socket(socket.AF_UNIX); old.settimeout(4); old.connect(env['WEAVE_SOCKET'])
+            send(old,{'Hello':{'version':1}})
+            check('Error' in receive(old),'old clients are rejected before entering an incompatible input mode')
+            old.close()
             main = command('new','main')
             first = main['windows'][0]
             pid = first['pid']
@@ -250,6 +258,12 @@ def run(binary):
             check({w['pid'] for w in command('window','list')} == {pid,two['pid']}, 'nested zoom and restore preserve process identities')
             command('workspace','delete','services','--to','dev')
             check(all(w['workspace'] == next(w['id'] for w in command('workspace','list') if w['name']=='dev') for w in command('window','list')), 'workspace deletion atomically reparents live windows')
+            command('window','hide','--window',two['id'])
+            _,hidden_grid=frame(client,state=lambda g:any(n['args']==['window','show',two['id']] for n in g['navigation']))
+            hidden_row=next((n for n in hidden_grid['navigation'] if n['args']==['window','show',two['id']]),None)
+            check(hidden_row is not None and 'hidden' in hidden_row['label'],'hidden live windows expose a reveal action in navigation')
+            command(*hidden_row['args'])
+            check(any(w['id']==two['id'] and w['pid']==two['pid'] and not w['hidden'] for w in command('window','list')),'navigator reveal action preserves the hidden process')
             command('workspace','show','dev')
             command('window','focus',window)
             input_(client,lease,"for i in $(seq 1 80); do printf 'HISTORY_%03d\\n' \"$i\"; done\n")
@@ -260,11 +274,30 @@ def run(binary):
             command('window','focus',two['id'])
             send(client,{'Scroll':{'lease':lease,'lines':1}})
             _,pinned=frame(client)
-            check(pinned['focused']==int(window[1:]),'scrollback pins its original window across external focus changes')
+            check(pinned['focused']==int(window[1:]) and pinned['scrollback']==int(window[1:]),'scrollback frames expose the authoritative pinned source')
+            forbidden=root/'copy-paste-bypass'
+            send(client,{'Paste':{'lease':lease,'target':int(window[1:]),'bytes':list(f'touch {forbidden}\n'.encode())}})
 
             command('window','focus',window)
             send(client,{'Live':{'lease':lease}})
-            frame(client,lambda text:'HISTORY_080' in text)
+            _,live_grid=frame(client,lambda text:'HISTORY_080' in text)
+            check(live_grid['scrollback'] is None and not forbidden.exists(),'copy mode blocks protocol paste and Live clears the frame mode')
+            mouse_code="import os,tty; tty.setraw(0); os.write(1,b'\\x1b[?1000h\\x1b[?1006hGUARD_READY'); data=os.read(0,1); os.write(1,b'\\r\\nG:'+data.hex().encode()); os.read(0,1)"
+            mouse=command('window','spawn','--','python3','-u','-c',mouse_code)
+            frame(client,lambda text:'GUARD_READY' in text)
+            command('scroll','1')
+            _,copy_grid=frame(client,state=lambda g:g['scrollback']==int(mouse['id'][1:]))
+            check(copy_grid['scrollback']==int(mouse['id'][1:]),'CLI scroll synchronizes authoritative client mode')
+            input_(client,lease,'k')
+            send(client,{'Paste':{'lease':lease,'target':int(mouse['id'][1:]),'bytes':[112]}})
+            send(client,{'Mouse':{'lease':lease,'target':int(mouse['id'][1:]),'x':1,'y':1,'button':0,'release':False}})
+            send(client,{'Live':{'lease':lease}})
+            frame(client,state=lambda g:g['scrollback'] is None)
+            input_(client,lease,'!')
+            frame(client,lambda text:'G:21' in text)
+            check(True,'daemon suppresses keyboard, paste and mouse while browsing history')
+            command('window','close','--window',mouse['id'],'--force')
+            command('window','focus',window)
             flood=command('window','spawn','--workspace','project0','--','sh','-c','yes HIDDEN_FLOOD')
             start=time.monotonic()
             input_(client,lease,"printf 'QUIET_%s\\n' RESPONSIVE\n")

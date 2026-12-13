@@ -72,7 +72,7 @@ after `--` are passed directly, without an implicit shell.
 
 Normal application Escape, arrows, function keys, bracketed paste and mouse reports
 are forwarded outside overlays. Copy mode pins the original window and suppresses
-application input. Paste captures its original window ID and drops subsequent
+application input at the daemon boundary. Closing the browsed terminal returns to live input. Paste captures its original window ID and drops subsequent
 chunks if that window exits. Escape dismisses overlays without reaching the app.
 
 Empty workspaces persist. Hide windows with `weave window hide --window tID` and
@@ -87,6 +87,7 @@ The sidebar lists workspaces and their terminals. Click a row to focus it.
 It appears in framed mode at 96 columns and 12 rows or larger.
 Prefix+Tab opens the searchable navigator, including on narrow views.
 Use arrows or Tab/Shift+Tab to select a row. Enter focuses it; Escape cancels.
+Hidden terminals appear with a `[hidden]` label. Selecting one reveals and focuses it.
 Prefix+B toggles it. Narrow views reclaim the sidebar space automatically.
 The footer shows shortcuts. Reduced motion skips pane transitions and focus highlights.
 
@@ -194,6 +195,10 @@ Run `weave shutdown` after ending all sessions to stop an auto-started daemon.
 
 Handled client termination restores terminal modes. SIGKILL cannot run cleanup;
 after an uncatchable client loss, use `stty sane; reset` in the outer terminal.
+
+The scrollback-state fix uses socket protocol version 2. End your sessions and run
+`weave shutdown` with the old executable before upgrading and starting a new daemon.
+Active applications do not migrate between daemon versions.
 
 ## Configuration
 

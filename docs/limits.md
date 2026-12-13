@@ -69,10 +69,6 @@ Frames contain full snapshots with dictionary and run-length cell encoding.
 Slow clients retain one partial frame and one replaceable pending frame.
 Busy views can use substantial bandwidth. Lower `fps` and enable `reduced_motion` on constrained links.
 
-## Known TUI defects
-
-- Modified Delete, Insert, PageUp, PageDown, and function keys lose their modifiers during forwarding.
-
 ## Text and accessibility
 
 Navigation labels and overlay text clip on grapheme boundaries and use terminal cell widths.

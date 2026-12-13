@@ -34,7 +34,7 @@ def run(binary):
         def receive(s):
             n,=struct.unpack('!I',exact(s,4));return json.loads(exact(s,n)),n+4
         def connect():
-            s=socket.socket(socket.AF_UNIX);s.settimeout(5);s.connect(env['WEAVE_SOCKET']);send(s,{'Hello':{'version':1}});receive(s);return s
+            s=socket.socket(socket.AF_UNIX);s.settimeout(5);s.connect(env['WEAVE_SOCKET']);send(s,{'Hello':{'version':2}});receive(s);return s
         def command(*args):
             with connect() as s:
                 send(s,{'Command':{'session':'bench','origin':None,'args':list(args)}});r,_=receive(s);assert 'Result'in r,r;return r['Result']['value']

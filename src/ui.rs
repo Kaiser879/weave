@@ -18,6 +18,13 @@ pub fn footer_height(config: &Config, height: u16) -> u16 {
     u16::from(config.chrome == "framed" && height >= 8)
 }
 
+pub struct Terminal {
+    pub id: WindowId,
+    pub workspace: crate::model::WorkspaceId,
+    pub title: String,
+    pub hidden: bool,
+}
+
 pub struct Row {
     label: String,
     args: Vec<String>,
@@ -64,7 +71,7 @@ pub fn text(
     }
 }
 
-fn rows(model: &Model, titles: &[(WindowId, String)]) -> Vec<Row> {
+fn rows(model: &Model, titles: &[Terminal]) -> Vec<Row> {
     let mut rows = vec![];
     for ws in &model.workspaces {
         if !rows.is_empty() {
@@ -75,7 +82,11 @@ fn rows(model: &Model, titles: &[(WindowId, String)]) -> Vec<Row> {
                 heading: false,
             });
         }
-        let count = ws.columns.iter().map(|c| c.windows.len()).sum::<usize>();
+        let count = ws.columns.iter().map(|c| c.windows.len()).sum::<usize>()
+            + titles
+                .iter()
+                .filter(|t| t.workspace == ws.id && t.hidden)
+                .count();
         rows.push(Row {
             label: format!(
                 "{} {}  {}",
@@ -97,8 +108,8 @@ fn rows(model: &Model, titles: &[(WindowId, String)]) -> Vec<Row> {
             for window in &column.windows {
                 let title = titles
                     .iter()
-                    .find(|(id, _)| *id == window.id)
-                    .map(|(_, t)| t.as_str())
+                    .find(|t| t.id == window.id)
+                    .map(|t| t.title.as_str())
                     .unwrap_or("terminal");
                 rows.push(Row {
                     label: format!(
@@ -117,17 +128,23 @@ fn rows(model: &Model, titles: &[(WindowId, String)]) -> Vec<Row> {
                 });
             }
         }
+        for terminal in titles.iter().filter(|t| t.hidden && t.workspace == ws.id) {
+            rows.push(Row {
+                label: format!("    t{} {} [hidden]", terminal.id.0, terminal.title),
+                args: vec![
+                    "window".into(),
+                    "show".into(),
+                    format!("t{}", terminal.id.0),
+                ],
+                active: false,
+                heading: false,
+            });
+        }
     }
     rows
 }
 
-pub fn decorate(
-    grid: &mut Grid,
-    model: &Model,
-    config: &Config,
-    name: &str,
-    titles: &[(WindowId, String)],
-) {
+pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, titles: &[Terminal]) {
     let light = config.theme == "light";
     let indexed = matches!(config.theme.as_str(), "ansi16" | "inherit");
     let bg = if indexed {
@@ -337,6 +354,7 @@ mod tests {
             cursor: None,
             mode: 0,
             focused: model.focused_window(),
+            scrollback: None,
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],
@@ -382,6 +400,7 @@ mod text_tests {
             cursor: None,
             mode: 0,
             focused: None,
+            scrollback: None,
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],

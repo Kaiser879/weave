@@ -417,8 +417,14 @@ impl Session {
         }
         Ok(())
     }
+    fn accepts_application_input(&self) -> bool {
+        self.copy.is_none()
+    }
     pub fn paste(&mut self, target: WindowId, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= 65536, "paste chunk exceeds limit");
+        if !self.accepts_application_input() {
+            return Ok(());
+        }
         if let Some(job) = self.jobs.get_mut(&target) {
             if job.closing.is_none() {
                 job.runtime.write(bytes)?;
@@ -435,6 +441,9 @@ impl Session {
         release: bool,
     ) -> Result<()> {
         ensure!(button <= 127, "invalid mouse button");
+        if !self.accepts_application_input() {
+            return Ok(());
+        }
         if let Some(job) = self.jobs.get_mut(&target) {
             if x == 0 || y == 0 || x > job.size.0 || y > job.size.1 || job.closing.is_some() {
                 return Ok(());
@@ -471,7 +480,7 @@ impl Session {
     }
     pub fn input(&mut self, bytes: &[u8]) -> Result<()> {
         ensure!(bytes.len() <= 65536, "input exceeds 64 KiB");
-        if self.copy.is_some() {
+        if !self.accepts_application_input() {
             return Ok(());
         }
         if let Some(job) = self
@@ -913,6 +922,7 @@ impl Session {
             cursor: None,
             mode: 0,
             focused: self.copy.or_else(|| self.model.focused_window()),
+            scrollback: self.copy,
             regions: vec![],
             navigation: vec![],
             image_assets: vec![],
@@ -1072,7 +1082,12 @@ impl Session {
         let titles: Vec<_> = self
             .jobs
             .iter()
-            .map(|(id, j)| (*id, j.title.clone()))
+            .map(|(id, j)| crate::ui::Terminal {
+                id: *id,
+                workspace: self.owner(*id).unwrap(),
+                title: j.title.clone(),
+                hidden: self.hidden.contains_key(id),
+            })
             .collect();
         if self.copy.is_none() {
             crate::ui::decorate(&mut grid, &self.model, &self.config, &self.name, &titles);
