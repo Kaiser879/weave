@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/readme-banner.gif" alt="weave: a terminal opens three tiled columns - shell, nvim and cargo - then detaches and reattaches with every window still running" width="960">
+</p>
+
 # Weave
 
 A Niri-style scrolling terminal multiplexer for Linux and SSH, written in Rust.
