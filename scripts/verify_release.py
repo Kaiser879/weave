@@ -142,6 +142,28 @@ def run(binary):
             wait_widths([100])
             check(True, 'natural application exit returns the remaining terminal to full width')
             frame(client)
+            image_program = "import os,time; os.write(1,b'\\x1b_Ga=T,i=7,f=24,s=1,v=1,c=6,r=2,C=1,q=2;/wAA\\x1b\\\\'); time.sleep(10)"
+            image_job = command('window','spawn','--','python3','-c',image_program)
+            _, image_grid = frame(client,lambda text: '▀' in text)
+            check(bool(image_grid['image_assets']) and bool(image_grid['image_placements']), 'Kitty upload produces native image assets and cell fallback')
+            image_pid=image_job['pid']
+            client.close();time.sleep(.03)
+            client,lease=attach(size=(80,24))
+            _, image_grid=frame(client,lambda text: '▀' in text)
+            check(any(w['pid']==image_pid for w in command('window','list')), 'image process and graphics survive detach and resized reattach')
+            for placement in image_grid['image_placements']:
+                assert placement['x']+placement['columns']<=image_grid['width']
+                assert placement['y']+placement['rows']<=image_grid['height']
+            check(True,'image placements stay inside the resized terminal frame')
+            command('window','close','--window',image_job['id'],'--force')
+            deadline=time.monotonic()+3
+            while any(w['id']==image_job['id'] for w in command('window','list')):
+                assert time.monotonic()<deadline
+                time.sleep(.01)
+            client.close();time.sleep(.03)
+            client,lease=attach()
+            _, image_grid=frame(client)
+            check(not image_grid['image_assets'] and not image_grid['image_placements'],'closing the image window removes its graphic layers')
             input_(client, lease, "token=weave_kept; printf 'IDENTITY:%s:%s\\n' \"$$\" \"$token\"\n")
             frame(client, lambda text: f'IDENTITY:{pid}:weave_kept' in text)
             check(True, 'real shell receives input and retains an unexported variable')

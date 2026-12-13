@@ -210,7 +210,7 @@ impl Session {
             .context("spawn target disappeared")?;
         let shell = self.config.shell.clone();
         let (program, arguments) = if args.is_empty() {
-            (shell.as_str(), vec!["-l"])
+            (shell.as_str(), shell_arguments(&shell))
         } else {
             (
                 args[0].as_str(),
@@ -915,6 +915,8 @@ impl Session {
             focused: self.copy.or_else(|| self.model.focused_window()),
             regions: vec![],
             navigation: vec![],
+            image_assets: vec![],
+            image_placements: vec![],
             workspaces: self
                 .model
                 .workspaces
@@ -955,6 +957,14 @@ impl Session {
                     source_x: (clip.x - content.x) as u16,
                     source_y: (clip.y - content.y) as u16,
                 });
+            }
+            let (assets, placements) =
+                job.runtime
+                    .image_layers(&frame, content, clip, tile.window.0);
+            let used: usize = grid.image_assets.iter().map(|a| a.png.len()).sum();
+            if used + assets.iter().map(|a| a.png.len()).sum::<usize>() <= 4 * 1024 * 1024 {
+                grid.image_assets.extend(assets);
+                grid.image_placements.extend(placements);
             }
             for y in clip.y..clip.y + clip.height {
                 for x in clip.x..clip.x + clip.width {
@@ -1073,6 +1083,17 @@ impl Session {
         grid
     }
 }
+fn shell_arguments(shell: &str) -> Vec<&'static str> {
+    if std::path::Path::new(shell)
+        .file_name()
+        .is_some_and(|name| name == "fish")
+    {
+        vec!["-l", "--init-command", "function fish_greeting; end"]
+    } else {
+        vec!["-l"]
+    }
+}
+
 pub fn valid_name(name: &str) -> Result<()> {
     let reserved = name
         .get(1..)
@@ -1137,5 +1158,63 @@ fn parse_width(value: &str) -> Result<Width> {
         let n: u16 = value.parse()?;
         ensure!((12..=400).contains(&n), "cell width must be 12..400");
         Ok(Width::Cells(n))
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn quiet_startup_is_scoped_to_default_fish_shells() {
+        assert_eq!(
+            shell_arguments("/usr/bin/fish"),
+            ["-l", "--init-command", "function fish_greeting; end"]
+        );
+        assert_eq!(shell_arguments("fish"), shell_arguments("/usr/bin/fish"));
+        assert_eq!(shell_arguments("/bin/bash"), ["-l"]);
+        assert_eq!(shell_arguments("/bin/sh"), ["-l"]);
+    }
+
+    #[test]
+    #[ignore = "requires Fish installed on PATH"]
+    fn fish_loads_configuration_without_greeting_and_keeps_manual_fastfetch() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("weave-fish-startup-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("fish"))?;
+        std::fs::write(
+            root.join("fish/config.fish"),
+            "set -gx WEAVE_CONFIG_LOADED yes\nfunction fastfetch; echo MANUAL_FASTFETCH; end\nfunction fish_greeting; fastfetch; end\nfunction fish_prompt; printf 'READY> '; end\n",
+        )?;
+        let env = vec![(
+            "XDG_CONFIG_HOME".into(),
+            root.to_string_lossy().into_owned(),
+        )];
+        let result = (|| -> Result<()> {
+            let mut normal =
+                Runtime::spawn_with("fish", &["-l"], Size::new(24, 100)?, &env, None, 100)?;
+            normal.wait_for("normal Fish greeting", |r| {
+                r.screen().contains("MANUAL_FASTFETCH")
+            })?;
+            drop(normal);
+            let mut quiet = Runtime::spawn_with(
+                "fish",
+                &shell_arguments("fish"),
+                Size::new(24, 100)?,
+                &env,
+                None,
+                100,
+            )?;
+            quiet.wait_for("quiet Fish prompt", |r| r.screen().contains("READY>"))?;
+            assert!(!quiet.screen().contains("MANUAL_FASTFETCH"));
+            quiet.write(b"printf 'CONFIG:%s\\n' $WEAVE_CONFIG_LOADED\n")?;
+            quiet.wait_for("loaded Fish config", |r| r.screen().contains("CONFIG:yes"))?;
+            quiet.write(b"fastfetch\n")?;
+            quiet.wait_for("manual Fastfetch", |r| {
+                r.screen().contains("MANUAL_FASTFETCH")
+            })?;
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(root);
+        result
     }
 }

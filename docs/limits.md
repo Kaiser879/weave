@@ -18,7 +18,8 @@ The host must have the matching terminfo entry.
 
 Supported terminal behavior includes ANSI colors, text attributes, wide and combining characters,
 alternate screens, cursor queries, basic mouse reports, application cursor keys, and bracketed paste.
-Images, clipboard bridging, extended keyboard protocols, and pixel-size or color queries are unsupported.
+Clipboard bridging, extended keyboard protocols, and color queries are unsupported.
+Image clients receive virtual pixel geometry of 8x16 pixels per terminal cell.
 Child OSC 52 clipboard requests are denied. Scrollback provides read-only browsing.
 
 The client uses buffered full-screen writes with synchronized-output delimiters.
@@ -79,3 +80,24 @@ Arabic and Hebrew remain in logical order. Weave does not implement BiDi reorder
 Their appearance depends on the outer terminal. Emoji widths can vary between terminals.
 Screen-reader support for the full-screen client is limited. Use `weave snapshot NAME`
 or JSON management commands for structured output.
+
+## Image protocol
+
+Weave accepts inline Kitty PNG, RGB, and RGBA uploads, including chunked and zlib-compressed transfers.
+It supports transmit, transmit-and-place, query, whole-image placement, and image deletion by ID or all images.
+Deletion removes the stored image. One placement per image ID is retained. Replacing or placing that ID moves its placement.
+Multiple placement IDs, source cropping from applications,
+Unicode-placeholder uploads, image numbers, animation frames, and feature-query extensions are unsupported.
+Local-file, temporary-file, and shared-memory transfers are rejected. Use inline stream transfers over SSH.
+Sixel and iTerm2 OSC 1337 images are not implemented.
+
+Each terminal retains at most eight images and 4 MiB of decoded pixels.
+Each image has at most one megapixel, with dimensions no larger than 2048 pixels.
+Transfers and decompression are bounded. A frame carries at most 4 MiB of encoded image assets.
+Images above the frame asset budget retain their cell fallback.
+The client caches native PNG data and removes its image placements before redrawing chrome or overlays.
+Detach releases the client's native images. Reattach reconstructs them from daemon state.
+
+Image cell dimensions remain fixed until the application replaces the image.
+A smaller pane crops the image. Expanding restores cropped columns while its image rows remain in the grid.
+The cell fallback has lower resolution than native graphics. Native Kitty output preserves pixel alpha.

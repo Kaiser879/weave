@@ -340,6 +340,8 @@ mod tests {
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],
+            image_assets: vec![],
+            image_placements: vec![],
         };
         let config = Config {
             theme: "ansi16".into(),
@@ -383,6 +385,8 @@ mod text_tests {
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],
+            image_assets: vec![],
+            image_placements: vec![],
         };
         text(
             &mut grid,

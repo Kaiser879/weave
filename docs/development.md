@@ -50,6 +50,15 @@ To capture the workspace sidebar, overlays, and a GIF of live pane transitions, 
 .venv/bin/python scripts/capture_showcase.py
 ```
 
+For native image verification, run the following command from a graphical session with Kitty and Pillow installed.
+The script opens and closes its own Kitty window and isolated daemon.
+
+```sh
+python3 scripts/verify_images.py --binary target/debug/weave
+```
+
+The daemon acceptance suite also checks image uploads, resized reattach, bounded placements, and cleanup without a graphical terminal.
+
 ## Benchmark and prototype tools
 
 Build the release binary before running the benchmark.
@@ -86,28 +95,3 @@ Checks write disposable output under ignored `target/verification/` paths.
 
 The terminal capture and benchmark tools accept `--output` for another destination.
 Generated reports describe a particular run. Rerun the checks to assess current behavior.
-
-## Source map
-
-| File in `src/` | Responsibility |
-| --- | --- |
-| `main.rs` | Executable entry and command routing |
-| `client.rs` | CLI, attachment, input encoding, overlays, and terminal output |
-| `server.rs` | Daemon loop, peer connections, leases, and frame scheduling |
-| `session.rs` | Runtime ownership, management commands, and live frame composition |
-| `runtime.rs` | PTY processes, terminal emulation, input queues, and cleanup |
-| `model.rs` | Workspace, column, window, focus, and zoom state |
-| `layout.rs` | Geometry, widths, stacks, and viewport offsets |
-| `motion.rs` | Tile animation and interruption |
-| `text.rs` | Grapheme-aware clipping, cell widths, and ASCII display fallback |
-| `ui.rs` | Workspace sidebar, navigation hit regions, and status bars |
-| `render.rs` | Borders, labels, and prototype rendering |
-| `wire.rs` | Protocol types, bounds, and cell encoding |
-| `ipc.rs` | Socket paths, peer identity, framing, and connection setup |
-| `config.rs` | Configuration defaults, loading, and validation |
-| `prototype.rs`, `probe.rs` | Fixture TUI and backend diagnostics |
-
-The daemon sends full cell snapshots over a length-prefixed Unix-socket protocol.
-Protocol version is defined in `wire.rs`. The server checks the peer UID.
-PTY readers and writers run independently of client connections.
-Layout computes final PTY sizes. Motion interpolates tile positions for rendering.

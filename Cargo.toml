@@ -19,3 +19,6 @@ signal-hook = "0.3"
 shell-words = "1"
 unicode-width = "0.2"
 unicode-segmentation = "1"
+base64 = "0.22"
+flate2 = "1"
+image = { version = "=0.25.5", default-features = false, features = ["png"] }

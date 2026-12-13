@@ -1,5 +1,7 @@
 mod client;
 mod config;
+mod graphics;
+mod image_output;
 mod ipc;
 mod layout;
 #[cfg(test)]

@@ -50,6 +50,7 @@ weave column width auto|1/3|1/2|1/1|CELLS | width --preset next
 weave window focus up|down | move up|down | height +1|-1
 weave view zoom|workspace-zoom|restore|present|show-all
 weave scroll LINES | live
+weave image PATH.png [--columns N] [--rows N]
 weave config check | config default
 weave snapshot NAME [--size WIDTHxHEIGHT] [--json]
 
@@ -72,6 +73,9 @@ Run `weave prototype` for the original fixture. See README.md for installation,
 SSH/service setup, limits, compatibility and uncatchable client termination.";
 
 pub fn cli(args: &[String]) -> Result<()> {
+    if args.first().is_some_and(|a| a == "image") {
+        return crate::graphics::show(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "daemon") {
         ensure!(args.len() == 1, "daemon takes no arguments");
         return crate::server::run();
@@ -338,6 +342,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
     }
     terminal::enable_raw_mode()?;
     let _guard = Guard;
+    let mut image_output = crate::image_output::ImageOutput::new();
     execute!(
         io::stdout(),
         EnterAlternateScreen,
@@ -396,9 +401,8 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         &overlay,
                         &query,
                         selected,
-                        prefix,
-                        &notice,
-                        config.ascii,
+                        (prefix, &notice, config.ascii),
+                        &mut image_output,
                     )?;
                 }
                 redraw = false;
@@ -884,12 +888,13 @@ fn draw(
     overlay: &Overlay,
     query: &str,
     selected: usize,
-    prefix: bool,
-    notice: &str,
-    ascii: bool,
+    options: (bool, &str, bool),
+    images: &mut crate::image_output::ImageOutput,
 ) -> Result<()> {
+    let (prefix, notice, ascii) = options;
     let mut out = io::BufWriter::new(io::stdout());
     write!(out, "\x1b[?2026h")?;
+    images.clear(&mut out)?;
     queue!(
         out,
         cursor::Hide,
@@ -897,6 +902,7 @@ fn draw(
         ResetColor
     )?;
     let mut previous = None;
+    let default_paint = Paint::Default;
     for y in 0..grid.height {
         queue!(out, cursor::MoveTo(0, y))?;
         for x in 0..grid.width {
@@ -905,13 +911,26 @@ fn draw(
                 continue;
             }
             let attrs = cell.attrs | if *overlay != Overlay::None { 16 } else { 0 };
-            let style = (&cell.fg, &cell.bg, attrs);
+            let native_image = images.native()
+                && *overlay == Overlay::None
+                && !prefix
+                && notice.is_empty()
+                && cell.attrs & 128 != 0
+                && grid
+                    .image_placements
+                    .iter()
+                    .any(|p| x >= p.x && y >= p.y && x - p.x < p.columns && y - p.y < p.rows);
+            let style = if native_image {
+                (&default_paint, &default_paint, 0)
+            } else {
+                (&cell.fg, &cell.bg, attrs)
+            };
             if previous != Some(style) {
                 queue!(
                     out,
                     SetAttribute(Attribute::Reset),
-                    SetForegroundColor(color(&cell.fg)),
-                    SetBackgroundColor(color(&cell.bg))
+                    SetForegroundColor(color(style.0)),
+                    SetBackgroundColor(color(style.1))
                 )?;
                 for (bit, attribute) in [
                     (1, Attribute::Bold),
@@ -922,13 +941,13 @@ fn draw(
                     (32, Attribute::CrossedOut),
                     (64, Attribute::Hidden),
                 ] {
-                    if attrs & bit != 0 {
+                    if style.2 & bit != 0 {
                         queue!(out, SetAttribute(attribute))?;
                     }
                 }
                 previous = Some(style);
             }
-            queue!(out, Print(&cell.text))?;
+            queue!(out, Print(if native_image { " " } else { &cell.text }))?;
         }
     }
     if *overlay != Overlay::None && grid.width >= 16 && grid.height >= 6 {
@@ -1137,6 +1156,11 @@ fn draw(
             ))
         )?;
     }
+    images.draw(
+        &mut out,
+        grid,
+        *overlay == Overlay::None && !prefix && notice.is_empty(),
+    )?;
     queue!(out, SetAttribute(Attribute::Reset), ResetColor)?;
     if *overlay == Overlay::None && !prefix {
         if let Some((x, y)) = grid.cursor {

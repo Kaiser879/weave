@@ -28,6 +28,7 @@ pub struct Cell {
     pub bg: Color,
     pub flags: Flags,
     pub zero_width: Vec<char>,
+    pub image: bool,
 }
 
 impl Default for Cell {
@@ -38,6 +39,7 @@ impl Default for Cell {
             bg: Color::Named(NamedColor::Background),
             flags: Flags::empty(),
             zero_width: Vec::new(),
+            image: false,
         }
     }
 }
@@ -51,6 +53,7 @@ pub struct Frame {
     cells: Vec<Cell>,
     pub cursor: Option<(usize, usize)>,
     pub alternate: bool,
+    pub image_cells: Vec<(usize, usize, u32, u16, u16)>,
 }
 
 impl Frame {
@@ -61,6 +64,7 @@ impl Frame {
             cells: vec![Cell::default(); rows.saturating_mul(columns)],
             cursor: None,
             alternate: false,
+            image_cells: vec![],
         }
     }
 
@@ -176,8 +180,8 @@ impl Size {
         PtySize {
             rows: self.rows,
             cols: self.columns,
-            pixel_width: 0,
-            pixel_height: 0,
+            pixel_width: self.columns.saturating_mul(8),
+            pixel_height: self.rows.saturating_mul(16),
         }
     }
 }
@@ -262,6 +266,7 @@ impl Emulator {
                         bg: source.bg,
                         flags: source.flags,
                         zero_width: source.zerowidth().map_or_else(Vec::new, <[char]>::to_vec),
+                        image: false,
                     },
                 );
             }
@@ -299,6 +304,9 @@ pub struct Runtime {
     pub replies: usize,
     pub denied_clipboard: usize,
     title: Option<String>,
+    graphics_decoder: crate::graphics::Decoder,
+    images: crate::graphics::Images,
+    cropped_images: Vec<(i32, usize, u32, u16, u16)>,
 }
 
 impl Runtime {
@@ -441,6 +449,9 @@ impl Runtime {
             replies: 0,
             denied_clipboard: 0,
             title: None,
+            graphics_decoder: crate::graphics::Decoder::default(),
+            images: crate::graphics::Images::default(),
+            cropped_images: vec![],
         })
     }
 
@@ -542,7 +553,49 @@ impl Runtime {
     pub fn resize(&mut self, size: Size) -> Result<()> {
         if size != self.size {
             self.master.resize(size.pty()).context("resize PTY")?;
+            // Image cells are pixels anchored in the grid, not paragraphs to reflow.
+            let grid = self.emulator.terminal.grid_mut();
+            let before = grid.cursor.point.line.0;
+            let mut markers = std::mem::take(&mut self.cropped_images);
+            for row in -(grid.history_size() as i32)..i32::from(self.size.rows) {
+                for col in 0..usize::from(self.size.columns) {
+                    let cell = &mut grid[Line(row)][Column(col)];
+                    if cell.c == crate::graphics::MARKER {
+                        if let Some((id, x, y)) = cell
+                            .hyperlink()
+                            .and_then(|h| crate::graphics::parse_marker(h.uri()))
+                        {
+                            markers.push((row, col, id, x, y));
+                        }
+                        *cell = alacritty_terminal::term::cell::Cell::default();
+                    }
+                }
+            }
             self.emulator.resize(size);
+            let grid = self.emulator.terminal.grid_mut();
+            let delta = grid.cursor.point.line.0 - before;
+            for (row, col, id, x, y) in markers {
+                let row = row + delta;
+                if !self.images.assets.contains_key(&id)
+                    || row < -(grid.history_size() as i32)
+                    || row >= i32::from(size.rows)
+                {
+                    continue;
+                }
+                if col >= usize::from(size.columns) {
+                    if self.cropped_images.len() < 48000 {
+                        self.cropped_images.push((row, col, id, x, y));
+                    }
+                    continue;
+                }
+                let cell = &mut grid[Line(row)][Column(col)];
+                *cell = alacritty_terminal::term::cell::Cell::default();
+                cell.c = crate::graphics::MARKER;
+                cell.set_hyperlink(Some(alacritty_terminal::term::cell::Hyperlink::new(
+                    None::<String>,
+                    crate::graphics::marker(id, x, y),
+                )));
+            }
             self.size = size;
         }
         Ok(())
@@ -556,8 +609,68 @@ impl Runtime {
         self.emulator.mode()
     }
 
+    pub fn image_layers(
+        &self,
+        frame: &Frame,
+        rect: crate::layout::Rect,
+        clip: crate::layout::Rect,
+        window: u64,
+    ) -> (Vec<crate::graphics::Asset>, Vec<crate::graphics::Placement>) {
+        crate::graphics::placements(&frame.image_cells, rect, clip, window, &self.images)
+    }
     pub fn frame(&self) -> Frame {
-        self.emulator.frame()
+        let mut frame = self.emulator.frame();
+        let grid = self.emulator.terminal.grid();
+        for row in 0..frame.rows {
+            for col in 0..frame.columns {
+                let source = &grid[Line(row as i32 - grid.display_offset() as i32)][Column(col)];
+                if source.c != crate::graphics::MARKER {
+                    continue;
+                }
+                let Some((id, x, y)) = source
+                    .hyperlink()
+                    .and_then(|h| crate::graphics::parse_marker(h.uri()))
+                else {
+                    continue;
+                };
+                let cell = if let Some(bitmap) = self
+                    .images
+                    .assets
+                    .get(&id)
+                    .filter(|b| x < b.columns && y < b.rows)
+                {
+                    let px = (u32::from(x) * bitmap.pixels.width() / u32::from(bitmap.columns))
+                        .min(bitmap.pixels.width() - 1);
+                    let py = |offset: u32| {
+                        ((u32::from(y) * 4 + offset) * bitmap.pixels.height()
+                            / (u32::from(bitmap.rows) * 4))
+                            .min(bitmap.pixels.height() - 1)
+                    };
+                    let top = bitmap.pixels.get_pixel(px, py(1));
+                    let bottom = bitmap.pixels.get_pixel(px, py(3));
+                    frame.image_cells.push((row, col, id, x, y));
+                    Cell {
+                        c: '▀',
+                        image: true,
+                        fg: Color::Spec(alacritty_terminal::vte::ansi::Rgb {
+                            r: top[0],
+                            g: top[1],
+                            b: top[2],
+                        }),
+                        bg: Color::Spec(alacritty_terminal::vte::ansi::Rgb {
+                            r: bottom[0],
+                            g: bottom[1],
+                            b: bottom[2],
+                        }),
+                        ..Cell::default()
+                    }
+                } else {
+                    Cell::default()
+                };
+                frame.set(row, col, cell);
+            }
+        }
+        frame
     }
 
     pub fn screen(&self) -> String {
@@ -565,7 +678,92 @@ impl Runtime {
     }
 
     fn process(&mut self, bytes: &[u8]) -> Result<()> {
-        self.emulator.feed(bytes);
+        for event in self.graphics_decoder.push(bytes) {
+            match event {
+                crate::graphics::Event::Text(bytes) => {
+                    self.emulator.feed(&bytes);
+                    if !self.cropped_images.is_empty() {
+                        let grid = self.emulator.terminal.grid();
+                        let mut rows = std::collections::BTreeMap::new();
+                        for row in -(grid.history_size() as i32)..i32::from(self.size.rows) {
+                            for col in 0..usize::from(self.size.columns) {
+                                let cell = &grid[Line(row)][Column(col)];
+                                if cell.c == crate::graphics::MARKER {
+                                    if let Some((id, _, sy)) = cell
+                                        .hyperlink()
+                                        .and_then(|h| crate::graphics::parse_marker(h.uri()))
+                                    {
+                                        rows.insert((id, sy), row);
+                                    }
+                                }
+                            }
+                        }
+                        self.cropped_images.retain_mut(|(row, _, id, _, sy)| {
+                            if let Some(new) = rows.get(&(*id, *sy)) {
+                                *row = *new;
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    }
+                }
+                crate::graphics::Event::Command(bytes) => {
+                    let outcome = self.images.command(&bytes);
+                    if let Some(reply) = outcome.reply {
+                        let _ = self.write(&reply);
+                    }
+                    if let Some(id) = outcome.place {
+                        let bitmap = &self.images.assets[&id];
+                        let grid = self.emulator.terminal.grid_mut();
+                        let point = grid.cursor.point;
+                        self.cropped_images
+                            .retain(|(_, _, existing, _, _)| *existing != id);
+                        for row in -(grid.history_size() as i32)..i32::from(self.size.rows) {
+                            for col in 0..usize::from(self.size.columns) {
+                                let cell = &mut grid[Line(row)][Column(col)];
+                                if cell.c == crate::graphics::MARKER
+                                    && cell
+                                        .hyperlink()
+                                        .and_then(|h| crate::graphics::parse_marker(h.uri()))
+                                        .is_some_and(|(existing, _, _)| existing == id)
+                                {
+                                    *cell = alacritty_terminal::term::cell::Cell::default();
+                                }
+                            }
+                        }
+                        for y in 0..bitmap
+                            .rows
+                            .min(self.size.rows.saturating_sub(point.line.0.max(0) as u16))
+                        {
+                            for x in 0..bitmap
+                                .columns
+                                .min(self.size.columns.saturating_sub(point.column.0 as u16))
+                            {
+                                let cell = &mut grid[Line(point.line.0 + i32::from(y))]
+                                    [Column(point.column.0 + usize::from(x))];
+                                *cell = alacritty_terminal::term::cell::Cell::default();
+                                cell.c = crate::graphics::MARKER;
+                                cell.set_hyperlink(Some(
+                                    alacritty_terminal::term::cell::Hyperlink::new(
+                                        None::<String>,
+                                        crate::graphics::marker(id, x, y),
+                                    ),
+                                ));
+                            }
+                        }
+                        if outcome.advance {
+                            grid.cursor.point.line.0 = (point.line.0 + i32::from(bitmap.rows))
+                                .min(i32::from(self.size.rows) - 1);
+                            grid.cursor.point.column.0 = (point.column.0
+                                + usize::from(bitmap.columns))
+                            .min(usize::from(self.size.columns) - 1);
+                            grid.cursor.input_needs_wrap = false;
+                        }
+                    }
+                }
+            }
+        }
         let events = self.emulator.take_events();
         for event in events {
             match event {
@@ -583,11 +781,19 @@ impl Runtime {
                     self.write(reply.as_bytes())?;
                     self.replies += 1;
                 }
+                Event::TextAreaSizeRequest(format) => {
+                    let reply = format(alacritty_terminal::event::WindowSize {
+                        num_lines: self.size.rows,
+                        num_cols: self.size.columns,
+                        cell_width: 8,
+                        cell_height: 16,
+                    });
+                    self.write(reply.as_bytes())?;
+                }
                 Event::ClipboardStore(..) | Event::ClipboardLoad(..) => {
                     self.denied_clipboard += 1;
                 }
-                // Color and pixel-size queries need a renderer capability profile.
-                // M0 deliberately does not invent a host clipboard or pixel geometry.
+                // Color queries remain unsupported. Image geometry uses virtual 8x16 cells.
                 _ => {}
             }
         }
@@ -882,6 +1088,64 @@ mod input_queue_tests {
             }
         }
         assert!(rejected && now.elapsed() < Duration::from_secs(1));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    #[test]
+    fn resizing_crops_image_rows_without_text_reflow_and_restores_hidden_columns() -> Result<()> {
+        let mut runtime = Runtime::spawn("sh", &["-c", "sleep 10"], Size::new(6, 12)?)?;
+        runtime.process(b"\x1b[2J\x1b[H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=10,r=2,C=1,q=2;/wAA\x1b\\")?;
+        runtime.resize(Size::new(6, 4)?)?;
+        let frame = runtime.frame();
+        assert_eq!(frame.image_cells.len(), 8);
+        assert!(
+            frame
+                .image_cells
+                .iter()
+                .all(|&(row, col, _, sx, sy)| row == usize::from(sy) && col == usize::from(sx))
+        );
+        runtime.resize(Size::new(6, 12)?)?;
+        assert_eq!(runtime.frame().image_cells.len(), 20);
+        runtime.resize(Size::new(6, 4)?)?;
+        runtime.process(b"\x1b[2J")?;
+        runtime.resize(Size::new(6, 12)?)?;
+        assert!(runtime.frame().image_cells.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn images_follow_grid_scroll_erase_and_alternate_screen() -> Result<()> {
+        let mut runtime = Runtime::spawn("sh", &["-c", "sleep 10"], Size::new(6, 12)?)?;
+        runtime.process(b"\x1b[2J\x1b[Ha=T")?;
+        runtime.process(b"\x1b[H\x1b_Ga=T,i=7,f=24,s=1,v=1,c=4,r=2,C=1,q=2;/wAA\x1b\\")?;
+        let frame = runtime.frame();
+        assert_eq!(frame.image_cells.len(), 8);
+        assert_eq!(frame.cell(0, 0).c, '▀');
+        runtime.process(b"\x1b[6;1H\n")?;
+        let frame = runtime.frame();
+        assert_eq!(frame.image_cells.len(), 4);
+        assert!(
+            frame
+                .image_cells
+                .iter()
+                .all(|&(row, _, _, _, sy)| row == 0 && sy == 1)
+        );
+        runtime.scroll(1);
+        assert_eq!(runtime.frame().image_cells.len(), 8);
+        runtime.live();
+        runtime.process(b"\x1b[?1049h")?;
+        assert!(runtime.frame().image_cells.is_empty());
+        runtime.process(b"\x1b[?1049l")?;
+        assert_eq!(runtime.frame().image_cells.len(), 4);
+        runtime.process(b"\x1b[2J")?;
+        assert!(runtime.frame().image_cells.is_empty());
+        runtime.process(b"\x1b[H\x1b_Ga=p,i=7,C=1,q=2\x1b\\")?;
+        assert_eq!(runtime.frame().image_cells.len(), 8);
+        runtime.process(b"\x1b_Ga=d,d=A,q=2\x1b\\")?;
+        assert!(runtime.frame().image_cells.is_empty());
         Ok(())
     }
 }

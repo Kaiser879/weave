@@ -28,6 +28,9 @@ Neovim and OpenSSH are needed only for the corresponding verification scripts.
 Type normally. Ctrl+C reaches the foreground application. Ctrl+b enters management
 mode; Ctrl+b then d detaches. Reconnect with `weave attach main`. A normal attach
 reports busy if another client is active; `weave attach --takeover main` revokes it.
+Fish shells opened by Weave load your configuration but skip `fish_greeting`,
+which suppresses greeting-based Fastfetch banners. You can still run `fastfetch` manually.
+
 A doubled prefix sends one literal Ctrl+b. `weave help` lists all commands.
 
 ## Work through the layout
@@ -86,6 +89,29 @@ Prefix+Tab opens the searchable navigator, including on narrow views.
 Use arrows or Tab/Shift+Tab to select a row. Enter focuses it; Escape cancels.
 Prefix+B toggles it. Narrow views reclaim the sidebar space automatically.
 The footer shows shortcuts. Reduced motion skips pane transitions and focus highlights.
+
+## Images
+
+Display a PNG from a shell inside Weave:
+
+```sh
+weave image ~/Pictures/example.png --columns 32 --rows 12
+weave image --clear
+```
+
+Kitty displays native pixels. Other terminals use colored half-block cells.
+Images remain owned by the daemon across detach and reattach.
+They scroll with the terminal grid and crop to pane boundaries during tiling and zoom.
+
+For another Kitty-protocol client, use inline transfers:
+
+```sh
+kitten icat --transfer-mode=stream example.png
+```
+
+The client selects native output in Kitty. Set `WEAVE_GRAPHICS=cells` before attaching
+for cell rendering, or `WEAVE_GRAPHICS=kitty` to force native output on a compatible terminal.
+Inside tmux, Weave uses cells. See [image protocol limits](docs/limits.md#image-protocol).
 
 ## Commands and targets
 
@@ -203,4 +229,4 @@ left supported area. Tiny terminals suppress frames before clipping content.
 
 ## Development
 
-See [development commands and source map](docs/development.md).
+See [development commands](docs/development.md).

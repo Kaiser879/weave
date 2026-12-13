@@ -118,6 +118,10 @@ pub struct Grid {
     pub regions: Vec<HitRegion>,
     #[serde(default)]
     pub navigation: Vec<Navigation>,
+    #[serde(default)]
+    pub image_assets: Vec<crate::graphics::Asset>,
+    #[serde(default)]
+    pub image_placements: Vec<crate::graphics::Placement>,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Navigation {
@@ -173,7 +177,7 @@ impl Cell {
         let mut text = String::new();
         text.push(if cell.c.is_control() { ' ' } else { cell.c });
         text.extend(cell.zero_width.iter().filter(|c| !c.is_control()).take(64));
-        let mut attrs = 0;
+        let mut attrs = if cell.image { 128 } else { 0 };
         for (flag, bit) in [
             (Flags::BOLD, 1),
             (Flags::ITALIC, 2),
@@ -282,6 +286,8 @@ mod tests {
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],
+            image_assets: vec![],
+            image_placements: vec![],
         };
         let bytes = serde_json::to_vec(&grid).unwrap();
         assert!(bytes.len() < 512);
