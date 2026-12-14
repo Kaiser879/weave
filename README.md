@@ -227,7 +227,24 @@ history_lines = 2000
 history_bytes = 16777216
 shell = "/bin/sh" # defaults to $SHELL when available
 always_center = false
+
+[keybindings]
+spawn = "v"       # Prefix+v instead of Prefix+n
+help = "F1"       # Prefix+F1
+close = ""        # unbound; still available in the palette
 ```
+
+`weave actions` lists stable action names and bindings as JSON. `weave help` lists
+bindings from the configuration file; the interactive help, palette, and hints use
+the attached daemon's configuration. `weave action maximize --session main` invokes
+a named layout action. Overlay, scrollback, and detach actions require the interactive client.
+
+Bindings accept one character, named keys (`Tab`, `Enter`, `Esc`, `Space`, `Backspace`,
+`BackTab`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `F1`–`F12`), and `Ctrl+`,
+`Alt+`, or `Shift+` modifiers where supported by the outer terminal. They apply after
+the prefix; application input remains unchanged. To reuse a key, rebind or unbind
+its existing action in the same table. Duplicate keys, unknown actions, invalid key
+syntax, and bindings that consume the doubled prefix are rejected.
 
 Unknown keys, invalid ranges, themes and chrome are rejected. Configuration is read
 at daemon startup. Theme/motion/chrome toggles affect the live session. The frame

@@ -182,7 +182,9 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
     } else {
         Paint::Rgb(33, 55, 68)
     };
+    let key = |name| crate::actions::configured_key(&config.keybindings, name);
     let prefix = format!("^{}", char::from(b'A' + config.prefix - 1));
+    let hint_for = |name, label| key(name).map(|k| format!("{prefix} {k} {label}"));
     let sidebar = sidebar_width(config, grid.width, grid.height);
     let rows = rows(model, titles);
     let cap = usize::from(grid.height.saturating_sub(8));
@@ -207,12 +209,16 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
             Scope::Workspace(_) => "WORKSPACE",
             Scope::Window(..) => "ZOOM",
         };
-        let hint = format!(" {mode}  |  {prefix} ? ");
+        let hint = key("help").map_or_else(
+            || format!(" {mode} "),
+            |k| format!(" {mode}  |  {prefix} {k} "),
+        );
+        let hint_width = hint.width() as u16;
         if grid.width > 48 {
             text(
                 grid,
-                (grid.width - hint.len() as u16, 0),
-                hint.len() as u16,
+                (grid.width - hint_width, 0),
+                hint_width,
                 &hint,
                 &accent,
                 &bg,
@@ -264,7 +270,7 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
             grid,
             (2, grid.height - 3),
             sidebar - 4,
-            &format!("{prefix} n  new terminal"),
+            &hint_for("spawn", " new terminal").unwrap_or_default(),
             &muted,
             &bg,
             false,
@@ -273,7 +279,7 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
             grid,
             (2, grid.height - 2),
             sidebar - 4,
-            &format!("{prefix} Tab  navigate"),
+            &hint_for("navigator", " navigate").unwrap_or_default(),
             &muted,
             &bg,
             false,
@@ -295,10 +301,20 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
     }
 
     if footer_height(config, grid.height) > 0 {
-        let label = format!(
-            " {} terminals  |  {prefix} n new  {prefix} Tab navigate  {prefix} p actions",
-            titles.len()
-        );
+        let hints = [
+            hint_for("spawn", "new"),
+            hint_for("navigator", "navigate"),
+            hint_for("palette", "actions"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("  ");
+        let mut label = format!(" {} terminals", titles.len());
+        if !hints.is_empty() {
+            label.push_str("  |  ");
+            label.push_str(&hints);
+        }
         text(
             grid,
             (0, grid.height - 1),

@@ -95,3 +95,9 @@ Checks write disposable output under ignored `target/verification/` paths.
 
 The terminal capture and benchmark tools accept `--output` for another destination.
 Generated reports describe a particular run. Rerun the checks to assess current behavior.
+
+Configurable action regression (isolated socket and outer PTY; capture dependencies required):
+
+```sh
+python3 scripts/verify_keybindings.py --binary target/debug/weave
+```

@@ -16,6 +16,8 @@ pub struct Config {
     pub history_bytes: usize,
     pub shell: String,
     pub always_center: bool,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keybindings: std::collections::BTreeMap<String, String>,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -32,6 +34,7 @@ impl Default for Config {
             history_bytes: 16 * 1024 * 1024,
             shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
             always_center: false,
+            keybindings: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -87,6 +90,7 @@ impl Config {
             !self.shell.is_empty() && !self.shell.contains('\0'),
             "shell must name an executable"
         );
+        crate::actions::Bindings::compile(&self.keybindings, self.prefix)?;
         Ok(())
     }
 }
@@ -112,5 +116,21 @@ mod tests {
             );
         }
         Config::default().validate().unwrap();
+    }
+    #[test]
+    fn bindings_parse_validate_and_round_trip_with_attachment_config() {
+        let config: Config =
+            toml::from_str("[keybindings]\nspawn='Ctrl+v'\nhelp='F1'\nclose=''\n").unwrap();
+        config.validate().unwrap();
+        let roundtrip: Config =
+            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        assert_eq!(roundtrip.keybindings, config.keybindings);
+        for text in [
+            "[keybindings]\nunknown='v'",
+            "[keybindings]\nspawn='x'",
+            "[keybindings]\nspawn='F90'",
+        ] {
+            assert!(toml::from_str::<Config>(text).unwrap().validate().is_err());
+        }
     }
 }

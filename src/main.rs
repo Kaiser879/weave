@@ -1,3 +1,4 @@
+mod actions;
 mod client;
 mod config;
 mod graphics;

@@ -17,6 +17,7 @@ def main():
     args=parser.parse_args()
     commands=[['rustc','--version'],['cargo','fmt','--check'],['cargo','clippy','--locked','--all-targets','--','-D','warnings'],['cargo','test','--locked','--','--include-ignored'],['cargo','build','--release','--locked'],[sys.executable,'scripts/verify_release.py','--binary','target/release/weave']]
     if args.captures_python:
+        commands.append([args.captures_python,'scripts/verify_keybindings.py','--binary','target/release/weave'])
         for options in [[],['--ssh']]:commands.append([args.captures_python,'scripts/verify_terminal.py','--binary','target/release/weave',*options])
     commands.append([sys.executable,'scripts/benchmark.py'])
     output = ROOT/'target/verification'

@@ -547,6 +547,22 @@ impl Session {
         let words: Vec<_> = args.iter().map(String::as_str).collect();
         let mut result = json!({"ok":true});
         match words.as_slice() {
+            ["action", name] => {
+                let spec =
+                    crate::actions::find(name).context("unknown action; run weave actions")?;
+                match spec.operation {
+                    crate::actions::Operation::Layout(action) => self.act(action, socket)?,
+                    crate::actions::Operation::Appearance(option) => {
+                        return self.command_inner(
+                            &["appearance".into(), option.into()],
+                            origin,
+                            socket,
+                        );
+                    }
+                    _ => bail!("action requires an interactive client"),
+                }
+            }
+
             ["appearance", option] => match *option {
                 "sidebar" => self.config.sidebar = !self.config.sidebar,
                 "motion" => {

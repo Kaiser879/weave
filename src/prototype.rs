@@ -10,7 +10,7 @@ use crossterm::{
 };
 
 use crate::layout::{self, Chrome, Layout};
-use crate::model::{Action, Model, Width};
+use crate::model::{Action, Model};
 use crate::motion::Motion;
 use crate::render::{self, Frame, Theme};
 
@@ -199,40 +199,7 @@ fn apply(model: &mut Model, action: Action, size: (u16, u16), chrome: Chrome) ->
 }
 
 pub fn named_action(name: &str) -> Option<Action> {
-    Some(match name {
-        "left" => Action::Column(-1),
-        "right" => Action::Column(1),
-        "up" => Action::Window(-1),
-        "down" => Action::Window(1),
-        "previous" => Action::Workspace(-1),
-        "next" => Action::Workspace(1),
-        "spawn" => Action::Spawn,
-        "close" => Action::Close,
-        "consume" => Action::Consume,
-        "expel" => Action::Expel,
-        "move-left" => Action::MoveColumn(-1),
-        "move-right" => Action::MoveColumn(1),
-        "move-up" => Action::MoveWindow(-1),
-        "move-down" => Action::MoveWindow(1),
-        "width" => Action::CycleWidth,
-        "maximize" => Action::Maximize,
-        "center" => Action::Center,
-        "present" => Action::Present,
-        "zoom" => Action::ZoomWindow,
-        "workspace-zoom" => Action::ZoomWorkspace,
-        "restore" => Action::Restore,
-        "show-all" => Action::ShowAll,
-        "hide" => Action::HideWorkspace,
-        "full" => Action::SetWidth(Width::Fraction(1, 1)),
-        "half" => Action::SetWidth(Width::Fraction(1, 2)),
-        "third" => Action::SetWidth(Width::Fraction(1, 3)),
-        "fixed-80" => Action::SetWidth(Width::Cells(80)),
-        "workspace-full" => Action::WorkspaceWidth(Width::Fraction(1, 1)),
-        "workspace-half" => Action::WorkspaceWidth(Width::Fraction(1, 2)),
-        "taller" => Action::Height(1),
-        "shorter" => Action::Height(-1),
-        _ => return None,
-    })
+    crate::actions::layout(name)
 }
 
 fn key_action(key: KeyCode) -> Option<Action> {
