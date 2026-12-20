@@ -52,8 +52,8 @@ def run(binary):
             client = socket.socket(socket.AF_UNIX)
             client.settimeout(4)
             client.connect(env['WEAVE_SOCKET'])
-            send(client, {'Hello': {'version': 2}})
-            assert receive(client) == {'Hello': {'version': 2}}
+            send(client, {'Hello': {'version': 3}})
+            assert receive(client) == {'Hello': {'version': 3}}
             clients.append(client)
             return client
         def command(*args, session='main', origin=None, fail=False):
@@ -97,7 +97,7 @@ def run(binary):
                 if daemon.poll() is not None: raise RuntimeError('daemon startup failed')
                 time.sleep(.01)
             old = socket.socket(socket.AF_UNIX); old.settimeout(4); old.connect(env['WEAVE_SOCKET'])
-            send(old,{'Hello':{'version':1}})
+            send(old,{'Hello':{'version':2}})
             check('Error' in receive(old),'old clients are rejected before entering an incompatible input mode')
             old.close()
             main = command('new','main')

@@ -50,6 +50,10 @@ weave column width auto|1/3|1/2|1/1|CELLS | width --preset next
 weave window focus up|down | move up|down | height +1|-1
 weave view zoom|workspace-zoom|restore|present|show-all
 weave scroll LINES | live
+weave read NAME [--json]
+weave send NAME TARGET TEXT [--submit]
+weave wait NAME [--after SEQ] [--timeout MS]
+weave events NAME [--after SEQ]
 weave image PATH.png [--columns N] [--rows N]
 weave actions | action NAME [--session NAME]
 weave config check | config default
@@ -156,6 +160,10 @@ pub fn cli(args: &[String]) -> Result<()> {
             interactive(&args[1], takeover)
         }
         "snapshot" => snapshot(&args),
+        "read" => read(&args),
+        "send" => send(&args),
+        "wait" => wait(&args),
+        "events" => events(&args),
         "list" | "end" | "shutdown" | "info" | "exits" | "workspace" | "window" | "column"
         | "view" | "scroll" | "live" | "action" => {
             let value = command(session, origin, args)?;
@@ -224,7 +232,7 @@ fn command(
     )?;
     match ipc::receive(&mut stream)? {
         Response::Result { value } => Ok(value),
-        Response::Error { message } => bail!("{message}"),
+        Response::Error { code, message } => bail!("{}: {message}", code_name(code)),
         other => bail!("unexpected response: {other:?}"),
     }
 }
@@ -246,7 +254,7 @@ fn open_attachment(
     )?;
     match ipc::receive(&mut stream)? {
         Response::Attached { lease, config } => Ok((stream, lease, config)),
-        Response::Error { message } => bail!("{message}"),
+        Response::Error { code, message } => bail!("{}: {message}", code_name(code)),
         other => bail!("unexpected response: {other:?}"),
     }
 }
@@ -276,6 +284,175 @@ fn snapshot(args: &[String]) -> Result<()> {
     }
     ipc::send(&mut stream, &Request::Detach { lease })?;
     Ok(())
+}
+fn code_name(code: wire::ErrorCode) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "internal".into())
+}
+fn expect_ok(response: Response) -> Result<Response> {
+    match response {
+        Response::Error { code, message } => bail!("{}: {message}", code_name(code)),
+        other => Ok(other),
+    }
+}
+fn api_request(request: Request) -> Result<Response> {
+    let mut stream = ipc::connect()?;
+    ipc::send(&mut stream, &request)?;
+    expect_ok(ipc::receive(&mut stream)?)
+}
+fn parse_target(value: &str) -> Result<crate::model::WindowId> {
+    let id = value
+        .strip_prefix('t')
+        .context("target must be a stable tID")?
+        .parse::<u64>()
+        .context("target must be a stable tID")?;
+    Ok(crate::model::WindowId(id))
+}
+fn read(args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    let json = take_flag(&mut args, "--json");
+    ensure!(args.len() == 2, "read requires NAME");
+    let response = api_request(Request::Read {
+        session: args[1].clone(),
+    })?;
+    match response {
+        Response::Read {
+            session,
+            sequence,
+            revision,
+            width,
+            height,
+            text,
+            grid,
+        } => {
+            if json {
+                let value = serde_json::json!({
+                    "session": session,
+                    "sequence": sequence,
+                    "revision": revision,
+                    "width": width,
+                    "height": height,
+                    "text": text,
+                    "grid": grid,
+                });
+                println!("{}", serde_json::to_string(&value)?);
+            } else {
+                println!("{text}");
+            }
+            Ok(())
+        }
+        other => bail!("unexpected response: {other:?}"),
+    }
+}
+fn send(args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    let submit = take_flag(&mut args, "--submit");
+    ensure!(args.len() == 4, "send requires NAME TARGET TEXT");
+    let target = parse_target(&args[2])?;
+    let response = api_request(Request::Send {
+        session: args[1].clone(),
+        target,
+        text: args[3].clone(),
+        submit,
+    })?;
+    match response {
+        Response::Sent {
+            target,
+            bytes,
+            submitted,
+        } => {
+            let value = serde_json::json!({
+                "sent": true,
+                "target": format!("t{}", target.0),
+                "bytes": bytes,
+                "submitted": submitted,
+            });
+            println!("{}", serde_json::to_string(&value)?);
+            Ok(())
+        }
+        other => bail!("unexpected response: {other:?}"),
+    }
+}
+fn wait(args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    let after = take_option(&mut args, "--after")?
+        .map(|value| value.parse::<u64>())
+        .transpose()
+        .context("invalid --after sequence")?;
+    let timeout = take_option(&mut args, "--timeout")?
+        .map(|value| value.parse::<u64>())
+        .transpose()
+        .context("invalid --timeout")?
+        .unwrap_or(30_000);
+    ensure!(args.len() == 2, "wait requires NAME");
+    let mut stream = ipc::connect()?;
+    stream.set_read_timeout(None)?;
+    ipc::send(
+        &mut stream,
+        &Request::Wait {
+            session: args[1].clone(),
+            after,
+            timeout_ms: timeout,
+        },
+    )?;
+    let response = expect_ok(ipc::receive(&mut stream)?)?;
+    match response {
+        Response::Wait {
+            event,
+            sequence,
+            outcome,
+        } => {
+            let value = serde_json::json!({
+                "outcome": outcome,
+                "sequence": sequence,
+                "event": event,
+            });
+            println!("{}", serde_json::to_string_pretty(&value)?);
+            Ok(())
+        }
+        other => bail!("unexpected response: {other:?}"),
+    }
+}
+fn events(args: &[String]) -> Result<()> {
+    let mut args = args.to_vec();
+    let after = take_option(&mut args, "--after")?
+        .map(|value| value.parse::<u64>())
+        .transpose()
+        .context("invalid --after sequence")?;
+    ensure!(args.len() == 2, "events requires NAME");
+    let mut stream = ipc::connect()?;
+    stream.set_read_timeout(None)?;
+    ipc::send(
+        &mut stream,
+        &Request::Subscribe {
+            session: args[1].clone(),
+            after,
+        },
+    )?;
+    match expect_ok(ipc::receive(&mut stream)?)? {
+        Response::Subscribed { .. } => {}
+        other => bail!("unexpected response: {other:?}"),
+    }
+    let mut stdout = io::stdout();
+    loop {
+        match expect_ok(ipc::receive(&mut stream)?)? {
+            Response::Event { event } => {
+                serde_json::to_writer(&mut stdout, &event)?;
+                writeln!(stdout)?;
+                stdout.flush()?;
+            }
+            Response::Gap { after, next } => {
+                let value = serde_json::json!({"gap": {"after": after, "next": next}});
+                serde_json::to_writer(&mut stdout, &value)?;
+                writeln!(stdout)?;
+                stdout.flush()?;
+            }
+            Response::Ended => return Ok(()),
+            other => bail!("unexpected response: {other:?}"),
+        }
+    }
 }
 struct Guard;
 impl Drop for Guard {
@@ -446,7 +623,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                             redraw = true;
                         }
                     }
-                    Response::Error { message } => {
+                    Response::Error { message, .. } => {
                         deferred.clear();
                         fetching = false;
                         entering_history = None;

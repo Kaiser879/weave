@@ -15,7 +15,7 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--captures-python',help='Python environment with capture-requirements.txt installed')
     args=parser.parse_args()
-    commands=[['rustc','--version'],['cargo','fmt','--check'],['cargo','clippy','--locked','--all-targets','--','-D','warnings'],['cargo','test','--locked','--','--include-ignored'],['cargo','build','--release','--locked'],[sys.executable,'scripts/verify_release.py','--binary','target/release/weave']]
+    commands=[['rustc','--version'],['cargo','fmt','--check'],['cargo','clippy','--locked','--all-targets','--','-D','warnings'],['cargo','test','--locked','--','--include-ignored'],['cargo','build','--release','--locked'],[sys.executable,'scripts/verify_release.py','--binary','target/release/weave'],[sys.executable,'scripts/verify_api.py','--binary','target/release/weave']]
     if args.captures_python:
         commands.append([args.captures_python,'scripts/verify_keybindings.py','--binary','target/release/weave'])
         commands.append([args.captures_python,'scripts/verify_history.py','--binary','target/release/weave'])

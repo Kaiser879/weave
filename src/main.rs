@@ -1,6 +1,7 @@
 mod actions;
 mod client;
 mod config;
+mod events;
 mod graphics;
 mod history;
 mod image_output;

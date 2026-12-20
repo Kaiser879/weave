@@ -4,7 +4,8 @@
 
 One Linux daemon owns the PTYs and terminal emulators for all sessions.
 Each session allows one interactive attachment. Takeover revokes the previous attachment.
-Detach and client transport loss leave applications running while the daemon runs.
+Read, send, wait and event subscription requests do not take the attachment lease and may
+run concurrently with it. Detach and client transport loss leave applications running while the daemon runs.
 Daemon shutdown, crash, or reboot loses application state. There is no disk recovery or command replay.
 Survival after the final host logout depends on the host's user-service and login policy.
 
@@ -33,6 +34,17 @@ stable within one browsing session. Search and selection require an updated daem
 The client uses buffered full-screen writes with synchronized-output delimiters.
 Terminals that ignore the delimiters still receive buffered writes.
 There is no extended-feature negotiation through terminfo.
+
+## Public API limits
+
+Each session keeps a bounded in-memory event ring of 128 sequenced events. Output
+events are recorded per daemon pump batch and exit events carry process identity.
+Subscribers receive events from a bounded per-peer queue; when a slow subscriber
+falls behind, remaining events are read from the ring and any evicted range is
+reported as a gap. Slow subscribers never block PTY pumps or the interactive client.
+Send text is limited to 64 KiB and requires an explicit window target. Submit appends
+only a carriage return. Wait timeouts are limited to 300000 ms. The authenticated
+Unix socket and peer identity checks are unchanged.
 
 ## Layout
 
@@ -65,7 +77,11 @@ Background workspaces and hidden windows keep their last PTY size until they are
 | Input request | 64 KiB |
 | Pending PTY input | 128 KiB plus one 16 KiB write batch |
 | PTY output queue | Eight 4 KiB batches plus one reader batch |
-| Queued control replies per peer | 16 |
+| Queued control replies per peer | 64 |
+| Event ring per session | 128 events |
+| Event subscriber queue | 32 queued responses |
+| Send text | 64 KiB |
+| Wait timeout | 300000 ms |
 | Recent exits | 64 |
 
 Scrollback obeys both `history_lines` and a grid-cell reserve derived from `history_bytes`.

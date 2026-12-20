@@ -179,6 +179,33 @@ Outside managed shells, pass `--session NAME` when multiple sessions exist.
 structured cells, cursor, modes and workspace metadata. Snapshot briefly acquires
 the exclusive attachment, so it reports busy while a client is attached.
 
+## Public read, send, wait and events
+
+Scripts can inspect and drive a session without taking the interactive attachment:
+
+```sh
+weave read main --json
+weave send main t2 'ls -la' --submit
+weave wait main --after 42 --timeout 5000
+weave events main --after 42
+```
+
+`read` returns the composed screen as text, or JSON with session, sequence, revision,
+size, text and grid. It works while a client is attached and leaves that lease intact.
+`send` requires an explicit `tN` target, writes the text verbatim, and appends a
+carriage return only with `--submit`. Sending is rejected while history browsing is
+active. `wait` blocks until the next sequenced event after `--after` or returns
+`"outcome": "timeout"` after `--timeout` milliseconds (default 30000, maximum 300000).
+`events` streams retained and new events as JSON lines; pass the last seen `sequence`
+to resume. `cancel` and `unsubscribe` are available on the socket protocol for
+long-lived clients. Event kinds include `output` and `exit`; `exit` carries window,
+status or error, and process ID when available.
+
+The socket protocol is version 3. Error responses carry a stable `code`
+(`bad_request`, `protocol`, `unknown_session`, `unknown_target`, `invalid_state`,
+`busy`, `internal`) and a message. Scripts should end sessions and run `weave shutdown`
+with the old executable before starting a new daemon.
+
 ## SSH and daemon lifetime
 
 Install Weave on the remote machine, then:
@@ -219,7 +246,7 @@ Run `weave shutdown` after ending all sessions to stop an auto-started daemon.
 Handled client termination restores terminal modes. SIGKILL cannot run cleanup;
 after an uncatchable client loss, use `stty sane; reset` in the outer terminal.
 
-The scrollback-state fix uses socket protocol version 2. End your sessions and run
+The public API and scrollback state use socket protocol version 3. End your sessions and run
 `weave shutdown` with the old executable before upgrading and starting a new daemon.
 Active applications do not migrate between daemon versions.
 

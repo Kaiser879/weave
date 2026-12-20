@@ -48,9 +48,14 @@ The 59 Rust tests and the isolated history PTY check passed. The PTY captures
 the exact OSC 52 bytes without touching the desktop clipboard and checks the
 local fallback after resize, history eviction, and source exit.
 
-## 3. Public read/send/wait/events interface
+## M3. Public read/send/wait/events interface
 
-Status: pending. Depends on phases 1 and 2.
+Status: implemented in the working tree.
+
+The protocol is version 3 with typed read, targeted send, wait, subscribe, cancel
+and unsubscribe requests, sequenced output/exit events in a bounded per-session
+ring, bounded subscriber queues with gap reporting, and a stable error-code schema.
+Read and send resolve a session without acquiring the interactive attachment.
 
 - Extend the existing authenticated Unix socket with typed read, targeted send, wait,
   and event subscriptions. Add script-friendly JSON CLI commands.
@@ -62,7 +67,12 @@ Status: pending. Depends on phases 1 and 2.
 Acceptance: an external client can inspect an attached pane, send to a specified target,
 wait for output, and resume an event subscription. Slow readers cannot stall PTYs.
 
-## 4. Program status and attention navigation
+The 60 Rust tests and the isolated API script (`scripts/verify_api.py`, 37 checks)
+passed. The script covers read while attached, targeted submit semantics, wait
+timeout and cancellation, subscription resume, slow-subscriber gap reporting and
+the JSON CLI commands.
+
+## M4. Program status and attention navigation
 
 Status: pending. Depends on phase 3.
 

@@ -17,3 +17,21 @@ fn persistent_sessions_workflows_and_failure_boundaries() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn public_api_workflows_and_slow_subscribers() {
+    let output = Command::new("python3")
+        .args([
+            "scripts/verify_api.py",
+            "--binary",
+            env!("CARGO_BIN_EXE_weave"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

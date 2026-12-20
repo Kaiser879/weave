@@ -24,6 +24,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+const MAX_PEER_QUEUE: usize = 64;
+const MAX_SUB_QUEUE: usize = 32;
+
+struct Subscription {
+    session: String,
+    cursor: u64,
+}
+
+struct PendingWait {
+    session: String,
+    after: u64,
+    deadline: Instant,
+}
+
 struct Peer {
     socket: UnixStream,
     input: Vec<u8>,
@@ -32,6 +46,8 @@ struct Peer {
     pending: Option<Vec<u8>>,
     hello: bool,
     attachment: Option<(String, u64)>,
+    subscription: Option<Subscription>,
+    wait: Option<PendingWait>,
     dead: bool,
     close_after_write: bool,
     created: Instant,
@@ -49,6 +65,8 @@ impl Peer {
             pending: None,
             hello: false,
             attachment: None,
+            subscription: None,
+            wait: None,
             dead: false,
             close_after_write: false,
             created: Instant::now(),
@@ -56,7 +74,10 @@ impl Peer {
         })
     }
     fn reply(&mut self, response: Response) -> Result<()> {
-        ensure!(self.replies.len() < 16, "too many queued responses");
+        ensure!(
+            self.replies.len() < MAX_PEER_QUEUE,
+            "too many queued responses"
+        );
         self.replies.push_back(ipc::encode(&response)?);
         Ok(())
     }
@@ -203,6 +224,9 @@ pub fn run() -> Result<()> {
                     continue;
                 }
             };
+            if !requests.is_empty() {
+                peers.get_mut(id).unwrap().created = Instant::now();
+            }
             for request in requests {
                 if peers[id].dead || peers[id].close_after_write {
                     break;
@@ -238,7 +262,23 @@ pub fn run() -> Result<()> {
                                     let s=Session::new(sid.clone(),(*name).into(),config.clone(),&socket,cwd.as_deref())?;let value=s.info();sessions.insert(sid,s);next_session+=1;value
                                 }
                                 ["list"]=>json!(sessions.values().map(|s|json!({"id":s.id,"name":s.name,"windows":s.jobs.len(),"attached":peers.values().any(|p|p.attachment.as_ref().is_some_and(|(sid,_)|*sid==s.id)&&!p.dead)})).collect::<Vec<_>>()),
-                                ["end",target]=>{let sid=resolve(&sessions,Some(target))?;sessions.remove(&sid);for p in peers.values_mut(){if p.attachment.as_ref().is_some_and(|(s,_)|*s==sid){p.attachment=None;p.pending=None;p.reply(Response::Ended)?;p.close_after_write=true;}}json!({"ended":sid})}
+                                ["end",target]=>{
+                                    let sid=resolve(&sessions,Some(target))?;
+                                    sessions.remove(&sid);
+                                    for p in peers.values_mut(){
+                                        let attached=p.attachment.as_ref().is_some_and(|(s,_)|*s==sid);
+                                        let subscribed=p.subscription.as_ref().is_some_and(|s|s.session==sid);
+                                        let waiting=p.wait.as_ref().is_some_and(|w|w.session==sid);
+                                        if attached||subscribed||waiting{
+                                            if attached{p.attachment=None;p.pending=None;}
+                                            if subscribed{p.subscription=None;}
+                                            if waiting{p.wait=None;}
+                                            p.reply(Response::Ended)?;
+                                            p.close_after_write=true;
+                                        }
+                                    }
+                                    json!({"ended":sid})
+                                }
                                 ["shutdown"]=>{ensure!(sessions.is_empty(),"end all sessions before shutdown");stop.store(true,Ordering::Relaxed);json!({"shutdown":true})}
                                 _=>{let sid=resolve(&sessions,session.as_deref())?;sessions.get_mut(&sid).unwrap().command(&args,origin,&socket)?}
                             };
@@ -255,6 +295,10 @@ pub fn run() -> Result<()> {
                         } => {
                             wire::dimensions(width, height)?;
                             ensure!(peers[id].attachment.is_none(), "already attached");
+                            ensure!(
+                                peers[id].wait.is_none() && peers[id].subscription.is_none(),
+                                "cancel wait and unsubscribe before attaching"
+                            );
                             let sid = resolve(&sessions, Some(&session))?;
                             let old = peers
                                 .iter()
@@ -285,6 +329,114 @@ pub fn run() -> Result<()> {
                                 lease,
                                 config: s.config.clone(),
                             })?;
+                        }
+                        Request::Read { session } => {
+                            let sid = resolve(&sessions, Some(&session))?;
+                            let (name, pane) = {
+                                let s = sessions.get_mut(&sid).context("unknown session")?;
+                                (s.name.clone(), s.read_pane()?)
+                            };
+                            let (width, height) = (pane.grid.width, pane.grid.height);
+                            peers.get_mut(id).unwrap().reply(Response::Read {
+                                session: name,
+                                sequence: pane.sequence,
+                                revision: pane.revision,
+                                width,
+                                height,
+                                text: pane.text,
+                                grid: pane.grid,
+                            })?;
+                        }
+                        Request::Send {
+                            session,
+                            target,
+                            text,
+                            submit,
+                        } => {
+                            let sid = resolve(&sessions, Some(&session))?;
+                            let bytes = sessions
+                                .get_mut(&sid)
+                                .context("unknown session")?
+                                .send(target, &text, submit)?;
+                            peers.get_mut(id).unwrap().reply(Response::Sent {
+                                target,
+                                bytes,
+                                submitted: submit,
+                            })?;
+                        }
+                        Request::Wait {
+                            session,
+                            after,
+                            timeout_ms,
+                        } => {
+                            ensure!(peers[id].wait.is_none(), "wait already pending");
+                            ensure!(
+                                timeout_ms <= wire::MAX_WAIT_MS,
+                                "timeout exceeds {} ms",
+                                wire::MAX_WAIT_MS
+                            );
+                            let sid = resolve(&sessions, Some(&session))?;
+                            let s = sessions.get(&sid).context("unknown session")?;
+                            let base = after.unwrap_or_else(|| s.event_sequence());
+                            let next = s.events_after(base, 1).events.into_iter().next();
+                            if let Some(event) = next {
+                                let sequence = event.sequence;
+                                peers.get_mut(id).unwrap().reply(Response::Wait {
+                                    event: Some(event),
+                                    sequence,
+                                    outcome: wire::WaitOutcome::Event,
+                                })?;
+                            } else if timeout_ms == 0 {
+                                peers.get_mut(id).unwrap().reply(Response::Wait {
+                                    event: None,
+                                    sequence: base,
+                                    outcome: wire::WaitOutcome::Timeout,
+                                })?;
+                            } else {
+                                peers.get_mut(id).unwrap().wait = Some(PendingWait {
+                                    session: sid,
+                                    after: base,
+                                    deadline: Instant::now() + Duration::from_millis(timeout_ms),
+                                });
+                            }
+                        }
+                        Request::Subscribe { session, after } => {
+                            ensure!(
+                                peers[id].attachment.is_none(),
+                                "subscription requires an unattached connection"
+                            );
+                            ensure!(peers[id].subscription.is_none(), "already subscribed");
+                            let sid = resolve(&sessions, Some(&session))?;
+                            let s = sessions.get(&sid).context("unknown session")?;
+                            let base = after.unwrap_or_else(|| s.event_sequence());
+                            let name = s.name.clone();
+                            let p = peers.get_mut(id).unwrap();
+                            p.subscription = Some(Subscription {
+                                session: sid,
+                                cursor: base,
+                            });
+                            p.reply(Response::Subscribed {
+                                session: name,
+                                sequence: base,
+                            })?;
+                        }
+                        Request::Cancel => {
+                            let p = peers.get_mut(id).unwrap();
+                            if let Some(wait) = p.wait.take() {
+                                p.reply(Response::Wait {
+                                    event: None,
+                                    sequence: wait.after,
+                                    outcome: wire::WaitOutcome::Cancelled,
+                                })?;
+                                p.reply(Response::Cancelled { cancelled: true })?;
+                            } else {
+                                p.reply(Response::Cancelled { cancelled: false })?;
+                            }
+                        }
+                        Request::Unsubscribe => {
+                            let p = peers.get_mut(id).unwrap();
+                            let unsubscribed = p.subscription.take().is_some();
+                            p.reply(Response::Unsubscribed { unsubscribed })?;
                         }
                         Request::Hello { .. } => unreachable!(),
                         request => {
@@ -353,8 +505,10 @@ pub fn run() -> Result<()> {
                     Ok(())
                 })();
                 if let Err(error) = outcome {
+                    let code = wire::ErrorCode::of(&error);
                     let p = peers.get_mut(id).unwrap();
                     if p.reply(Response::Error {
+                        code,
                         message: format!("{error:#}"),
                     })
                     .is_err()
@@ -372,6 +526,72 @@ pub fn run() -> Result<()> {
         }
         for id in ids {
             let p = peers.get_mut(&id).unwrap();
+            if let Some((sid, after, deadline)) = p
+                .wait
+                .as_ref()
+                .map(|wait| (wait.session.clone(), wait.after, wait.deadline))
+            {
+                if let Some(s) = sessions.get(&sid) {
+                    if let Some(event) = s.events_after(after, 1).events.into_iter().next() {
+                        let sequence = event.sequence;
+                        p.wait = None;
+                        p.reply(Response::Wait {
+                            event: Some(event),
+                            sequence,
+                            outcome: wire::WaitOutcome::Event,
+                        })?;
+                    } else if Instant::now() >= deadline {
+                        p.wait = None;
+                        p.reply(Response::Wait {
+                            event: None,
+                            sequence: after,
+                            outcome: wire::WaitOutcome::Timeout,
+                        })?;
+                    }
+                } else {
+                    p.wait = None;
+                    if !p.close_after_write {
+                        p.reply(Response::Ended)?;
+                        p.close_after_write = true;
+                    }
+                }
+            }
+            if let Some((sid, cursor)) = p
+                .subscription
+                .as_ref()
+                .map(|sub| (sub.session.clone(), sub.cursor))
+            {
+                if let Some(s) = sessions.get(&sid) {
+                    let capacity = MAX_SUB_QUEUE.saturating_sub(p.replies.len());
+                    if capacity > 0 {
+                        let delivery = s.events_after(cursor, capacity);
+                        let mut next_cursor = cursor;
+                        if let Some((after, next)) = delivery.gap {
+                            if p.replies.len() < MAX_SUB_QUEUE {
+                                p.reply(Response::Gap { after, next })?;
+                                next_cursor = next.saturating_sub(1);
+                            }
+                        }
+                        for event in delivery.events {
+                            if p.replies.len() >= MAX_SUB_QUEUE {
+                                break;
+                            }
+                            let sequence = event.sequence;
+                            p.reply(Response::Event { event })?;
+                            next_cursor = sequence;
+                        }
+                        if let Some(sub) = p.subscription.as_mut() {
+                            sub.cursor = next_cursor;
+                        }
+                    }
+                } else {
+                    p.subscription = None;
+                    if !p.close_after_write {
+                        p.reply(Response::Ended)?;
+                        p.close_after_write = true;
+                    }
+                }
+            }
             if let Some((sid, _)) = &p.attachment {
                 if let Some(s) = sessions.get_mut(sid) {
                     let interval = Duration::from_secs_f64(1.0 / f64::from(s.config.fps));
@@ -393,7 +613,9 @@ pub fn run() -> Result<()> {
                     }
                 }
             }
-            if (!p.hello || p.attachment.is_none()) && p.created.elapsed() > Duration::from_secs(10)
+            if (!p.hello
+                || (p.attachment.is_none() && p.subscription.is_none() && p.wait.is_none()))
+                && p.created.elapsed() > Duration::from_secs(10)
             {
                 p.dead = true;
             }

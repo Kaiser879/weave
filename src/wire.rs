@@ -9,10 +9,84 @@ use alacritty_terminal::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 pub const MAX_PACKET: usize = 16 * 1024 * 1024;
 pub const MAX_COLUMNS: u16 = 400;
 pub const MAX_ROWS: u16 = 120;
+pub const MAX_WAIT_MS: u64 = 300_000;
+pub const MAX_SEND_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Event {
+    pub sequence: u64,
+    pub kind: EventKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EventKind {
+    Output {
+        revision: u64,
+    },
+    Exit {
+        window: WindowId,
+        status: Option<String>,
+        error: Option<String>,
+        pid: Option<u32>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitOutcome {
+    Event,
+    Timeout,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    BadRequest,
+    Protocol,
+    UnknownSession,
+    UnknownTarget,
+    InvalidState,
+    Busy,
+    Internal,
+}
+
+impl ErrorCode {
+    pub fn of(error: &anyhow::Error) -> Self {
+        let message = format!("{error:#}").to_ascii_lowercase();
+        if message.contains("unknown session") {
+            Self::UnknownSession
+        } else if message.contains("unknown window") {
+            Self::UnknownTarget
+        } else if message.contains("session busy") || message.contains("already attached") {
+            Self::Busy
+        } else if message.contains("hello required") || message.contains("protocol version") {
+            Self::Protocol
+        } else if message.contains("already pending")
+            || message.contains("already subscribed")
+            || message.contains("browsing history")
+            || message.contains("unsubscribe before attaching")
+        {
+            Self::InvalidState
+        } else if message.starts_with("invalid")
+            || message.contains("exceeds")
+            || message.contains("requires")
+            || message.contains("must ")
+            || message.contains("already")
+            || message.contains("unknown command")
+            || message.contains("unexpected")
+        {
+            Self::BadRequest
+        } else {
+            Self::Internal
+        }
+    }
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Request {
@@ -70,6 +144,26 @@ pub enum Request {
     Detach {
         lease: u64,
     },
+    Read {
+        session: String,
+    },
+    Send {
+        session: String,
+        target: WindowId,
+        text: String,
+        submit: bool,
+    },
+    Wait {
+        session: String,
+        after: Option<u64>,
+        timeout_ms: u64,
+    },
+    Subscribe {
+        session: String,
+        after: Option<u64>,
+    },
+    Cancel,
+    Unsubscribe,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Response {
@@ -80,7 +174,44 @@ pub enum Response {
         value: serde_json::Value,
     },
     Error {
+        code: ErrorCode,
         message: String,
+    },
+    Read {
+        session: String,
+        sequence: u64,
+        revision: u64,
+        width: u16,
+        height: u16,
+        text: String,
+        grid: Grid,
+    },
+    Sent {
+        target: WindowId,
+        bytes: usize,
+        submitted: bool,
+    },
+    Wait {
+        event: Option<Event>,
+        sequence: u64,
+        outcome: WaitOutcome,
+    },
+    Subscribed {
+        session: String,
+        sequence: u64,
+    },
+    Event {
+        event: Event,
+    },
+    Gap {
+        after: u64,
+        next: u64,
+    },
+    Cancelled {
+        cancelled: bool,
+    },
+    Unsubscribed {
+        unsubscribed: bool,
     },
     Attached {
         lease: u64,

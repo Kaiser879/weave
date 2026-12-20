@@ -1,11 +1,12 @@
 use crate::{
     config::Config,
+    events::{Delivery, EventLog},
     layout::{self, Chrome, Layout},
     model::*,
     motion::Motion,
     render::{self, Ink},
     runtime::{Runtime, Size},
-    wire::{self, Cell, Grid, Paint},
+    wire::{self, Cell, EventKind, Grid, Paint},
 };
 use alacritty_terminal::term::TermMode;
 use anyhow::{Context, Result, bail, ensure};
@@ -44,6 +45,14 @@ pub struct Session {
     pub dirty: bool,
     pub copy: Option<WindowId>,
     pub last_frame: Option<Grid>,
+    events: EventLog,
+}
+
+pub struct PaneRead {
+    pub sequence: u64,
+    pub revision: u64,
+    pub grid: Grid,
+    pub text: String,
 }
 impl Session {
     pub fn new(
@@ -71,6 +80,7 @@ impl Session {
             dirty: true,
             copy: None,
             last_frame: None,
+            events: EventLog::default(),
         };
         result.motion.transition_duration =
             Duration::from_millis(u64::from(result.config.motion_ms));
@@ -379,14 +389,13 @@ impl Session {
         Ok(())
     }
     pub fn pump(&mut self) -> Result<()> {
+        let mut changed = false;
+        let mut failures = vec![];
         let mut exited = vec![];
         for (id, job) in &mut self.jobs {
             match job.runtime.pump() {
-                Ok(changed) => self.dirty |= changed,
-                Err(error) => {
-                    self.exits
-                        .push(json!({"window":format!("t{}",id.0),"error":error.to_string()}));
-                }
+                Ok(output) => changed |= output,
+                Err(error) => failures.push((*id, error.to_string(), job.runtime.pid().ok())),
             }
             if job
                 .closing
@@ -395,10 +404,20 @@ impl Session {
                 job.runtime.hangup(true)?;
             }
             if let Some(status) = job.runtime.exited()? {
-                exited.push((*id, status));
+                exited.push((*id, status, job.runtime.pid().ok()));
             }
         }
-        for (id, status) in exited {
+        for (id, error, pid) in failures {
+            self.exits
+                .push(json!({"window":format!("t{}",id.0),"error":&error}));
+            self.events.record(EventKind::Exit {
+                window: id,
+                status: None,
+                error: Some(error),
+                pid,
+            });
+        }
+        for (id, status, pid) in exited {
             // The bounded reader queue is drained before removing the final snapshot.
             if let Some(job) = self.jobs.get_mut(&id) {
                 let _ = job.runtime.pump();
@@ -409,11 +428,23 @@ impl Session {
                 self.copy = None;
             }
             self.exits
-                .push(json!({"window":format!("t{}",id.0),"status":status}));
+                .push(json!({"window":format!("t{}",id.0),"status":&status}));
+            self.events.record(EventKind::Exit {
+                window: id,
+                status: Some(status),
+                error: None,
+                pid,
+            });
             self.reflow(false)?;
         }
         if self.exits.len() > 64 {
             self.exits.drain(..self.exits.len() - 64);
+        }
+        if changed {
+            self.dirty = true;
+            self.events.record(EventKind::Output {
+                revision: self.revision,
+            });
         }
         Ok(())
     }
@@ -508,6 +539,46 @@ impl Session {
         }
         self.copy = None;
         self.dirty = true;
+    }
+    pub fn event_sequence(&self) -> u64 {
+        self.events.sequence()
+    }
+    pub fn events_after(&self, after: u64, limit: usize) -> Delivery {
+        self.events.after(after, limit)
+    }
+    pub fn read_pane(&mut self) -> Result<PaneRead> {
+        self.pump()?;
+        let grid = self.compose();
+        let text = grid_text(&grid);
+        Ok(PaneRead {
+            sequence: self.events.sequence(),
+            revision: self.revision,
+            grid,
+            text,
+        })
+    }
+    pub fn send(&mut self, target: WindowId, text: &str, submit: bool) -> Result<usize> {
+        ensure!(
+            text.len() <= wire::MAX_SEND_BYTES,
+            "send text exceeds 64 KiB"
+        );
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.extend_from_slice(text.as_bytes());
+        if submit {
+            bytes.push(b'\r');
+        }
+        ensure!(
+            bytes.len() <= wire::MAX_SEND_BYTES,
+            "send text exceeds 64 KiB"
+        );
+        ensure!(
+            self.accepts_application_input(),
+            "session is browsing history; return live before sending"
+        );
+        let job = self.jobs.get_mut(&target).context("unknown window")?;
+        ensure!(job.closing.is_none(), "window is closing");
+        job.runtime.write(&bytes)?;
+        Ok(bytes.len())
     }
     pub fn command(&mut self, args: &[String], origin: Option<u64>, socket: &str) -> Result<Value> {
         let model = self.model.clone();
@@ -843,7 +914,7 @@ impl Session {
         Ok(result)
     }
     pub fn info(&self) -> Value {
-        json!({"id":self.id,"name":self.name,"revision":self.revision,"size":self.size,
+        json!({"id":self.id,"name":self.name,"revision":self.revision,"sequence":self.events.sequence(),"size":self.size,
             "focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
             "workspaces":self.model.workspaces.iter().map(|ws|json!({"id":format!("w{}",ws.id.0),"name":ws.name,"shown":self.model.shown.contains(&ws.id),"presentation":format!("{:?}",ws.presentation),"windows":self.jobs.keys().filter(|id|self.owner(**id)==Some(ws.id)).count()})).collect::<Vec<_>>(),
             "windows":self.jobs.iter().map(|(id,j)|json!({"id":format!("t{}",id.0),"pid":j.runtime.pid().ok(),"workspace":self.owner(*id).map(|w|format!("w{}",w.0)),"hidden":self.hidden.contains_key(id),"size":j.size,"closing":j.closing.is_some(),"title":j.title,"column":self.model.workspaces.iter().flat_map(|w|&w.columns).find(|c|c.windows.iter().any(|w|w.id==*id)).map(|c|format!("c{}",c.id.0))})).collect::<Vec<_>>()})
@@ -1117,6 +1188,24 @@ impl Session {
         }
         grid
     }
+}
+fn grid_text(grid: &Grid) -> String {
+    let width = usize::from(grid.width);
+    let lines: Vec<_> = grid
+        .cells
+        .chunks(width)
+        .take(usize::from(grid.height))
+        .map(|row| {
+            let mut line = String::new();
+            for cell in row {
+                if !cell.spacer {
+                    line.push_str(&cell.text);
+                }
+            }
+            line.trim_end().to_string()
+        })
+        .collect();
+    lines.join("\n")
 }
 fn shell_arguments(shell: &str) -> Vec<&'static str> {
     if std::path::Path::new(shell)
