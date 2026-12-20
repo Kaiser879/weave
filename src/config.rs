@@ -15,6 +15,7 @@ pub struct Config {
     pub history_lines: usize,
     pub history_bytes: usize,
     pub shell: String,
+    pub restart_shells: bool,
     pub always_center: bool,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub keybindings: std::collections::BTreeMap<String, String>,
@@ -32,6 +33,7 @@ impl Default for Config {
             prefix: 2,
             history_lines: 2000,
             history_bytes: 16 * 1024 * 1024,
+            restart_shells: false,
             shell: std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
             always_center: false,
             keybindings: std::collections::BTreeMap::new(),

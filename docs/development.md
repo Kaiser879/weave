@@ -11,6 +11,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo test --locked -- --include-ignored
 python3 scripts/verify_release.py --binary target/debug/weave
+python3 scripts/verify_recovery.py target/debug/weave
 ```
 
 The ignored editor test requires Neovim on `PATH`.

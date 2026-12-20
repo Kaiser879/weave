@@ -125,7 +125,7 @@ pub struct Model {
     pub outer_offset: i32,
     pub scope: Scope,
     pub restore: Vec<RestorePoint>,
-    next_id: u64,
+    pub(crate) next_id: u64,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]

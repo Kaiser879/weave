@@ -29,7 +29,7 @@ dispatch, help at narrow and wide sizes, application input, and reconnect.
 
 ## M2. History search and text copy
 
-Status: implemented in the working tree.
+Status: complete.
 
 Logical lines are identified by their start offsets in an immutable snapshot.
 The client reflows display rows independently. On source exit it retains the
@@ -50,7 +50,7 @@ local fallback after resize, history eviction, and source exit.
 
 ## M3. Public read/send/wait/events interface
 
-Status: implemented in the working tree.
+Status: complete.
 
 The protocol is version 3 with typed read, targeted send, wait, subscribe, cancel
 and unsubscribe requests, sequenced output/exit events in a bounded per-session
@@ -95,9 +95,9 @@ Status: pending. Depends on phases 1 and 3.
 Acceptance: opening a popup does not resize tiled applications. Verify keyboard, mouse,
 paste, image clipping, narrow views, resize, process exit, detach, and focus restoration.
 
-## 6. Layout recovery
+## M6. Layout recovery
 
-Status: pending. Record launch specifications before enabling persistence.
+Status: complete. Graceful shutdown saves the layout. Only managed shells can opt into restart.
 
 - Store argv, cwd, explicitly allowed environment fields, and restart policy with each launch.
 - Persist versioned layout snapshots with atomic replacement and bounded validation.

@@ -194,10 +194,11 @@ pub fn run() -> Result<()> {
     for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
         signal_hook::flag::register(signal, stop.clone())?;
     }
-    let mut sessions: BTreeMap<String, Session> = BTreeMap::new();
+    let snapshot = std::path::PathBuf::from(format!("{socket}.layout"));
+    let (mut sessions, mut next_session) =
+        crate::session::recovery::load(&snapshot, &config, &socket)?;
     let mut peers: BTreeMap<u64, Peer> = BTreeMap::new();
     let mut next_peer = 1;
-    let mut next_session = 1;
     let mut next_lease = 1;
     let mut sequence = 0;
     while !stop.load(Ordering::Relaxed) {
@@ -261,7 +262,7 @@ pub fn run() -> Result<()> {
                                     let sid=format!("s{next_session}");
                                     let s=Session::new(sid.clone(),(*name).into(),config.clone(),&socket,cwd.as_deref())?;let value=s.info();sessions.insert(sid,s);next_session+=1;value
                                 }
-                                ["list"]=>json!(sessions.values().map(|s|json!({"id":s.id,"name":s.name,"windows":s.jobs.len(),"attached":peers.values().any(|p|p.attachment.as_ref().is_some_and(|(sid,_)|*sid==s.id)&&!p.dead)})).collect::<Vec<_>>()),
+                                ["list"]=>json!(sessions.values().map(|s|json!({"id":s.id,"name":s.name,"windows":s.windows().count(),"attached":peers.values().any(|p|p.attachment.as_ref().is_some_and(|(sid,_)|*sid==s.id)&&!p.dead)})).collect::<Vec<_>>()),
                                 ["end",target]=>{
                                     let sid=resolve(&sessions,Some(target))?;
                                     sessions.remove(&sid);
@@ -626,6 +627,7 @@ pub fn run() -> Result<()> {
         peers.retain(|_, p| !p.dead);
         std::thread::sleep(Duration::from_millis(5));
     }
+    crate::session::recovery::save(&snapshot, &sessions, next_session)?;
     // Owned runtimes terminate and reap on drop; the socket guard permits a clean restart.
     Ok(())
 }

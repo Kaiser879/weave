@@ -43,6 +43,7 @@ weave workspace delete NAME [--terminate]
 weave window spawn [--workspace NAME] [--cwd PATH] -- PROGRAM [ARGS...]
 weave window list | focus tID | hide [--window tID] | show tID
 weave window move tID WORKSPACE [--follow]
+weave window start [--window tID] [--cwd PATH]
 weave window close [--window tID] [--force]
 weave column focus left|right | move left|right
 weave column consume | expel | center | maximize
@@ -117,7 +118,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         None
     };
     if args.first().is_some_and(|s| s == "window")
-        && args.get(1).is_some_and(|s| s == "spawn")
+        && args.get(1).is_some_and(|s| s == "spawn" || s == "start")
         && !args
             .iter()
             .take_while(|s| s.as_str() != "--")

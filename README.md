@@ -142,7 +142,7 @@ Inside tmux, Weave uses cells. See [image protocol limits](docs/limits.md#image-
 `weave list`, `weave workspace list` and `weave window list` print JSON, including
 stable session (`sN`), workspace (`wN`), column (`cN`) and window (`tN`) IDs. Names
 accept 1 to 64 ASCII letters, digits, dash and underscore; ID-shaped names are reserved.
-IDs are scoped to the daemon lifetime. No metadata reconstruction is enabled.
+A recovered layout keeps its IDs.
 
 ```sh
 weave window move t2 ops --follow
@@ -205,6 +205,23 @@ The socket protocol is version 3. Error responses carry a stable `code`
 (`bad_request`, `protocol`, `unknown_session`, `unknown_target`, `invalid_state`,
 `busy`, `internal`) and a message. Scripts should end sessions and run `weave shutdown`
 with the old executable before starting a new daemon.
+
+## Recover a layout
+
+On SIGTERM, SIGINT, or SIGHUP, the daemon saves the layout beside its socket.
+Start `weave daemon` again with the same socket or restart the user service.
+Use `weave list` and `weave attach NAME` to return to a session.
+All applications exit when the daemon stops.
+
+By default, `weave window list` shows recovered windows with a null PID.
+Run `weave window start --window tID` to open a fresh shell in an empty slot.
+The shell starts in the caller's directory unless you specify `--cwd PATH`.
+Use `weave window close --window tID` to discard the slot.
+
+Set `restart_shells = true` at the top level of the daemon configuration to
+restart managed shells in their launch directories. Enable it before creating
+the shells and keep it enabled through restart. Weave uses the current configured
+shell. Explicit commands passed to `window spawn` always return as empty slots.
 
 ## SSH and daemon lifetime
 

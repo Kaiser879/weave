@@ -6,7 +6,17 @@ One Linux daemon owns the PTYs and terminal emulators for all sessions.
 Each session allows one interactive attachment. Takeover revokes the previous attachment.
 Read, send, wait and event subscription requests do not take the attachment lease and may
 run concurrently with it. Detach and client transport loss leave applications running while the daemon runs.
-Daemon shutdown, crash, or reboot loses application state. There is no disk recovery or command replay.
+Graceful shutdown saves a version 1 layout to the socket path with `.layout` appended. The file uses mode
+0600 and atomic replacement. The daemon rejects unsafe, malformed, unsupported,
+or oversized snapshots above 8 MiB before starting any shells. Move a rejected
+file aside while the daemon is stopped to start with an empty registry.
+
+A crash can leave the previous graceful snapshot, including sessions ended since
+that save. Runtime directories can disappear on logout or reboot. Snapshots keep
+layout IDs, names, focus, hidden windows, and launch directories for opted-in
+shells. They omit command arguments, environment values, terminal contents,
+view history, and attachments. A shell that fails to start leaves an empty slot.
+Empty slots count toward the window limit.
 Survival after the final host logout depends on the host's user-service and login policy.
 
 Closing a window sends hangup to its managed terminal session.

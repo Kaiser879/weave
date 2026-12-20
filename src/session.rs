@@ -16,13 +16,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub mod recovery;
+
+struct Launch {
+    argv: Vec<String>,
+    cwd: String,
+    env: Vec<(String, String)>,
+    restart: Restart,
+}
+
+enum Restart {
+    Empty,
+    Shell,
+}
+
 pub struct Job {
+    launch: Launch,
     pub runtime: Runtime,
     pub title: String,
     pub closing: Option<Instant>,
     pub size: (u16, u16),
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Hidden {
     workspace: WorkspaceId,
     column: ColumnId,
@@ -62,6 +77,15 @@ impl Session {
         socket: &str,
         cwd: Option<&str>,
     ) -> Result<Self> {
+        let mut result = Self::blank(id, name, config)?;
+        let workspace = result.create_workspace("main")?;
+        result.model.shown.push(workspace);
+        result.model.focused = Some(workspace);
+        result.spawn(workspace, &[], socket, cwd, true)?;
+        result.reflow(true)?;
+        Ok(result)
+    }
+    fn blank(id: String, name: String, config: Config) -> Result<Self> {
         valid_name(&name)?;
         let mut model = Model::empty();
         let layout = layout::compute(&mut model, 80, 24, Chrome::Framed, false);
@@ -84,11 +108,6 @@ impl Session {
         };
         result.motion.transition_duration =
             Duration::from_millis(u64::from(result.config.motion_ms));
-        let workspace = result.create_workspace("main")?;
-        result.model.shown.push(workspace);
-        result.model.focused = Some(workspace);
-        result.spawn(workspace, &[], socket, cwd, true)?;
-        result.reflow(true)?;
         Ok(result)
     }
     fn chrome(&self) -> Chrome {
@@ -184,7 +203,7 @@ impl Session {
                         .parse()
                         .context("window must be a stable tID")?,
                 );
-                ensure!(self.jobs.contains_key(&id), "unknown window");
+                ensure!(self.owner(id).is_some(), "unknown window");
                 Ok(id)
             }
             None => self.model.focused_window().context("no focused window"),
@@ -210,7 +229,7 @@ impl Session {
         cwd: Option<&str>,
         follow: bool,
     ) -> Result<WindowId> {
-        ensure!(self.jobs.len() < 128, "window limit (128) reached");
+        ensure!(self.windows().count() < 128, "window limit (128) reached");
         let previous = self.model.focused;
         let mut candidate = self.model.clone();
         candidate.focused = Some(workspace);
@@ -218,41 +237,86 @@ impl Session {
         let id = candidate
             .focused_window()
             .context("spawn target disappeared")?;
-        let shell = self.config.shell.clone();
-        let (program, arguments) = if args.is_empty() {
-            (shell.as_str(), shell_arguments(&shell))
-        } else {
-            (
-                args[0].as_str(),
-                args[1..].iter().map(String::as_str).collect(),
-            )
-        };
-        let env = vec![
-            ("WEAVE_SOCKET".into(), socket.into()),
-            ("WEAVE_SESSION".into(), self.id.clone()),
-            ("WEAVE_WINDOW".into(), id.0.to_string()),
-        ];
-        // Reserve against maximum supported width, so future resizes cannot grow history without a bound.
-        let history = self
-            .config
-            .history_lines
-            .min(self.config.history_bytes / (usize::from(wire::MAX_COLUMNS) * 128));
-        let runtime =
-            Runtime::spawn_with(program, &arguments, Size::new(24, 80)?, &env, cwd, history)?;
-        self.jobs.insert(
-            id,
-            Job {
-                runtime,
-                title: program.rsplit('/').next().unwrap_or(program).into(),
-                closing: None,
-                size: (80, 24),
-            },
-        );
+        self.launch(id, args, socket, cwd)?;
         if !follow {
             candidate.focused = previous;
         }
         self.model = candidate;
         Ok(id)
+    }
+    fn launch(
+        &mut self,
+        id: WindowId,
+        args: &[String],
+        socket: &str,
+        cwd: Option<&str>,
+    ) -> Result<()> {
+        let mut argv = args.to_vec();
+        let restart = if argv.is_empty() {
+            argv.push(self.config.shell.clone());
+            argv.extend(
+                shell_arguments(&self.config.shell)
+                    .into_iter()
+                    .map(String::from),
+            );
+            if self.config.restart_shells {
+                Restart::Shell
+            } else {
+                Restart::Empty
+            }
+        } else {
+            Restart::Empty
+        };
+        let cwd = std::env::current_dir()?
+            .join(cwd.unwrap_or(""))
+            .to_string_lossy()
+            .into_owned();
+        let env = vec![
+            ("WEAVE_SOCKET".into(), socket.into()),
+            ("WEAVE_SESSION".into(), self.id.clone()),
+            ("WEAVE_WINDOW".into(), id.0.to_string()),
+        ];
+        let launch = Launch {
+            argv,
+            cwd,
+            env,
+            restart,
+        };
+        let program = &launch.argv[0];
+        let arguments: Vec<_> = launch.argv[1..].iter().map(String::as_str).collect();
+        // Reserve against maximum supported width, so future resizes cannot grow history without a bound.
+        let history = self
+            .config
+            .history_lines
+            .min(self.config.history_bytes / (usize::from(wire::MAX_COLUMNS) * 128));
+        let runtime = Runtime::spawn_with(
+            program,
+            &arguments,
+            Size::new(24, 80)?,
+            &launch.env,
+            Some(&launch.cwd),
+            history,
+        )?;
+        self.jobs.insert(
+            id,
+            Job {
+                runtime,
+                title: program.rsplit('/').next().unwrap_or(program).into(),
+                launch,
+                closing: None,
+                size: (80, 24),
+            },
+        );
+        Ok(())
+    }
+    pub fn windows(&self) -> impl Iterator<Item = WindowId> + '_ {
+        self.model
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.columns)
+            .flat_map(|c| &c.windows)
+            .map(|w| w.id)
+            .chain(self.hidden.keys().copied())
     }
     fn remove(&mut self, id: WindowId) -> Option<Hidden> {
         if let Some(hidden) = self.hidden.remove(&id) {
@@ -383,7 +447,10 @@ impl Session {
         self.reflow(false)
     }
     fn close(&mut self, id: WindowId, force: bool) -> Result<()> {
-        let job = self.jobs.get_mut(&id).context("unknown window")?;
+        let Some(job) = self.jobs.get_mut(&id) else {
+            self.remove(id).context("unknown window")?;
+            return Ok(());
+        };
         job.runtime.hangup(force)?;
         job.closing = Some(Instant::now());
         Ok(())
@@ -670,7 +737,7 @@ impl Session {
                     .map(WindowId)
                     .or_else(|| self.model.focused_window())
                     .context("no current window")?;
-                ensure!(self.jobs.contains_key(&id), "stale window");
+                ensure!(self.owner(id).is_some(), "stale window");
                 return Ok(
                     json!({"id":format!("t{}",id.0),"workspace":self.owner(id).map(|id|format!("w{}",id.0))}),
                 );
@@ -772,9 +839,7 @@ impl Session {
                 let id = self.workspace(name)?;
                 let terminate = force || words.last() == Some(&"--terminate");
                 let ids: Vec<_> = self
-                    .jobs
-                    .keys()
-                    .copied()
+                    .windows()
                     .filter(|t| self.owner(*t) == Some(id))
                     .collect();
                 let destination = destination_option
@@ -823,6 +888,11 @@ impl Session {
                     follow || self.model.focused == Some(workspace),
                 )?;
                 result = json!({"id":format!("t{}",id.0),"pid":self.jobs[&id].runtime.pid()?});
+            }
+            ["window", "start"] => {
+                let id = self.target_window(window_option.as_deref())?;
+                ensure!(!self.jobs.contains_key(&id), "window already running");
+                self.launch(id, &[], socket, cwd.as_deref())?;
             }
             ["window", "close"] => {
                 let id = self.target_window(window_option.as_deref())?;
@@ -914,10 +984,47 @@ impl Session {
         Ok(result)
     }
     pub fn info(&self) -> Value {
+        let mut ids: Vec<_> = self.windows().collect();
+        ids.sort_unstable();
+        let windows: Vec<_> = ids
+            .into_iter()
+            .map(|id| {
+                let job = self.jobs.get(&id);
+                let column = self
+                    .model
+                    .workspaces
+                    .iter()
+                    .flat_map(|w| &w.columns)
+                    .find(|c| c.windows.iter().any(|w| w.id == id));
+                json!({
+                    "id":format!("t{}",id.0),
+                    "pid":job.and_then(|j|j.runtime.pid().ok()),
+                    "workspace":self.owner(id).map(|w|format!("w{}",w.0)),
+                    "hidden":self.hidden.contains_key(&id),
+                    "size":job.map(|j|j.size),
+                    "closing":job.is_some_and(|j|j.closing.is_some()),
+                    "title":job.map_or("empty",|j|j.title.as_str()),
+                    "column":column.map(|c|format!("c{}",c.id.0))
+                })
+            })
+            .collect();
+        let workspaces: Vec<_> = self
+            .model
+            .workspaces
+            .iter()
+            .map(|ws| {
+                json!({
+                    "id":format!("w{}",ws.id.0),
+                    "name":ws.name,
+                    "shown":self.model.shown.contains(&ws.id),
+                    "presentation":format!("{:?}",ws.presentation),
+                    "windows":self.windows().filter(|id|self.owner(*id)==Some(ws.id)).count()
+                })
+            })
+            .collect();
         json!({"id":self.id,"name":self.name,"revision":self.revision,"sequence":self.events.sequence(),"size":self.size,
             "focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
-            "workspaces":self.model.workspaces.iter().map(|ws|json!({"id":format!("w{}",ws.id.0),"name":ws.name,"shown":self.model.shown.contains(&ws.id),"presentation":format!("{:?}",ws.presentation),"windows":self.jobs.keys().filter(|id|self.owner(**id)==Some(ws.id)).count()})).collect::<Vec<_>>(),
-            "windows":self.jobs.iter().map(|(id,j)|json!({"id":format!("t{}",id.0),"pid":j.runtime.pid().ok(),"workspace":self.owner(*id).map(|w|format!("w{}",w.0)),"hidden":self.hidden.contains_key(id),"size":j.size,"closing":j.closing.is_some(),"title":j.title,"column":self.model.workspaces.iter().flat_map(|w|&w.columns).find(|c|c.windows.iter().any(|w|w.id==*id)).map(|c|format!("c{}",c.id.0))})).collect::<Vec<_>>()})
+            "workspaces":workspaces,"windows":windows})
     }
     pub fn compose(&mut self) -> Grid {
         let mut tiles = self.motion.present(Instant::now());
@@ -1023,9 +1130,8 @@ impl Session {
                     (
                         w.id.0,
                         w.name.clone(),
-                        self.jobs
-                            .keys()
-                            .filter(|id| self.owner(**id) == Some(w.id))
+                        self.windows()
+                            .filter(|id| self.owner(*id) == Some(w.id))
                             .count(),
                     )
                 })
@@ -1105,9 +1211,7 @@ impl Session {
                 if tile.rect.width < 4 || tile.rect.height < 4 {
                     continue;
                 }
-                let Some(job) = self.jobs.get(&tile.window) else {
-                    continue;
-                };
+                let job = self.jobs.get(&tile.window);
                 let title = format!(
                     " {} {} {} ",
                     if Some(tile.window) == grid.focused {
@@ -1116,11 +1220,13 @@ impl Session {
                         " "
                     },
                     format_args!("t{}", tile.window.0),
-                    if job.title.ends_with("sh") {
-                        job.title.as_str()
-                    } else {
-                        job.runtime.title().unwrap_or(&job.title)
-                    }
+                    job.map_or("empty · weave window start", |job| {
+                        if job.title.ends_with("sh") {
+                            job.title.as_str()
+                        } else {
+                            job.runtime.title().unwrap_or(&job.title)
+                        }
+                    })
                 );
                 let clip = tile
                     .rect
@@ -1168,13 +1274,15 @@ impl Session {
             }
         }
         let titles: Vec<_> = self
-            .jobs
-            .iter()
-            .map(|(id, j)| crate::ui::Terminal {
-                id: *id,
-                workspace: self.owner(*id).unwrap(),
-                title: j.title.clone(),
-                hidden: self.hidden.contains_key(id),
+            .windows()
+            .map(|id| crate::ui::Terminal {
+                id,
+                workspace: self.owner(id).unwrap(),
+                title: self
+                    .jobs
+                    .get(&id)
+                    .map_or_else(|| "empty".into(), |j| j.title.clone()),
+                hidden: self.hidden.contains_key(&id),
             })
             .collect();
         if self.copy.is_none() {
