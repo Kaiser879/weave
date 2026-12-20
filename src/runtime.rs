@@ -251,6 +251,58 @@ impl Emulator {
         *self.terminal.mode()
     }
 
+    fn history(&self) -> Result<crate::history::Snapshot> {
+        let grid = self.terminal.grid();
+        let mut text = String::new();
+        let mut top = 0;
+        for row in -(grid.history_size() as i32)..i32::from(self.size.rows) {
+            if row == -(grid.display_offset() as i32) {
+                top = text.len();
+            }
+            let line = &grid[Line(row)];
+            let columns = usize::from(self.size.columns);
+            for col in 0..columns {
+                let cell = &line[Column(col)];
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                if cell.flags.contains(Flags::HIDDEN) || cell.c.is_control() {
+                    text.push(' ');
+                } else {
+                    text.push(cell.c);
+                    if let Some(extra) = cell.zerowidth() {
+                        for &c in extra {
+                            if !c.is_control() {
+                                text.push(c);
+                            }
+                            anyhow::ensure!(
+                                text.len() <= crate::history::MAX_TEXT,
+                                "history exceeds snapshot limit"
+                            );
+                        }
+                    }
+                }
+                anyhow::ensure!(
+                    text.len() <= crate::history::MAX_TEXT,
+                    "history exceeds snapshot limit"
+                );
+            }
+            if !line[Column(columns - 1)].flags.contains(Flags::WRAPLINE) {
+                text.truncate(text.trim_end_matches(' ').len());
+                if row + 1 < i32::from(self.size.rows) {
+                    text.push('\n');
+                }
+            }
+        }
+        Ok(crate::history::Snapshot {
+            top: top.min(text.len()),
+            text,
+        })
+    }
+
     fn frame(&self) -> Frame {
         let mut frame = Frame::blank(self.size.rows.into(), self.size.columns.into());
         let grid = self.terminal.grid();
@@ -481,6 +533,10 @@ impl Runtime {
         } else {
             Ok(None)
         }
+    }
+
+    pub fn history(&self) -> Result<crate::history::Snapshot> {
+        self.emulator.history()
     }
 
     pub fn scroll(&mut self, lines: i32) {
@@ -882,6 +938,15 @@ mod tests {
 
     fn emulator(rows: u16, columns: u16) -> Emulator {
         Emulator::new(Size::new(rows, columns).unwrap())
+    }
+
+    #[test]
+    fn history_joins_soft_wraps_preserves_unicode_and_redacts_hidden_cells() {
+        let mut term = emulator(6, 8);
+        term.feed("abcdefg界e\u{301} tail\r\nnext\x1b[8mhide\x1b[0m".as_bytes());
+        let history = term.history().unwrap();
+        assert_eq!(history.text.trim_end(), "abcdefg界e\u{301} tail\nnext");
+        assert!(!history.text.contains("hide"));
     }
 
     #[test]

@@ -70,7 +70,8 @@ after `--` are passed directly, without an implicit shell.
 | Tab | Search workspaces and terminals, then Enter to focus |
 | w / p / : / ? | Workspace search / action search / command entry / help |
 | a / b | Show all / hide focused workspace |
-| u | Browse scrollback; PgUp/PgDn or j/k; Escape returns live |
+| u | Browse history, then / to search or v to select |
+| y | Paste the Weave copy buffer into the focused terminal |
 | R / T / f / B | Reduced motion / cycle theme / toggle frames / toggle sidebar |
 | d | Detach |
 
@@ -78,6 +79,24 @@ Normal application Escape, arrows, function keys, bracketed paste and mouse repo
 are forwarded outside overlays. Copy mode pins the original window and suppresses
 application input at the daemon boundary. Closing the browsed terminal returns to live input. Paste captures its original window ID and drops subsequent
 chunks if that window exits. Escape dismisses overlays without reaching the app.
+
+### Search and copy
+
+Press **Ctrl+b**, then **u**. Scroll with PgUp/PgDn or j/k. Press **/**, type a
+case-sensitive search, and press Enter. Use **n** and **N** to cycle through hits.
+Escape cancels a search prompt. Outside the prompt, Escape or q returns to live input.
+
+- Press **y** to copy the highlighted match or selection. With no selection, it copies
+  the current logical line. Weave saves the text locally and sends an OSC 52 clipboard
+  request to the outer terminal, including over SSH.
+- Press **Y** to save only in Weave. Use **Ctrl+b**, then **y** to paste the buffer
+  if the terminal blocks clipboard writes. The buffer lasts until the client exits.
+- Press **v** for character selection or **V** for whole lines. Extend with arrows
+  or h/j/k/l. Home and End move within a displayed row. Use g/G for the first/last row.
+
+Search and selection freeze a text snapshot. Resize reflows it without changing the
+selection. If the source closes, Weave saves the selection locally and resumes live
+input. Reopen history to see newer output.
 
 Empty workspaces persist. Hide windows with `weave window hide --window tID` and
 reveal them with `weave window show tID`. Hidden runtimes continue processing output
@@ -237,7 +256,7 @@ close = ""        # unbound; still available in the palette
 `weave actions` lists stable action names and bindings as JSON. `weave help` lists
 bindings from the configuration file; the interactive help, palette, and hints use
 the attached daemon's configuration. `weave action maximize --session main` invokes
-a named layout action. Overlay, scrollback, and detach actions require the interactive client.
+a named layout action. Overlay, scrollback, paste-buffer, and detach actions require the interactive client.
 
 Bindings accept one character, named keys (`Tab`, `Enter`, `Esc`, `Space`, `Backspace`,
 `BackTab`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `F1`–`F12`), and `Ctrl+`,

@@ -18,9 +18,17 @@ The host must have the matching terminfo entry.
 
 Supported terminal behavior includes ANSI colors, text attributes, wide and combining characters,
 alternate screens, cursor queries, basic mouse reports, application cursor keys, and bracketed paste.
-Clipboard bridging, extended keyboard protocols, and color queries are unsupported.
+Extended keyboard protocols and color queries are unsupported.
 Image clients receive virtual pixel geometry of 8x16 pixels per terminal cell.
-Child OSC 52 clipboard requests are denied. Scrollback provides read-only browsing.
+Child OSC 52 requests are denied. Only an explicit copy in the attached client sends
+an OSC 52 write. The terminal may block it without reporting failure. Buffer-only copy
+and paste work independently of the terminal clipboard.
+
+Search uses up to 4 MiB of plain text from the pinned terminal's active grid and
+retained history. Larger snapshots return an error. Soft wraps join, hard breaks
+remain, trailing cell padding is removed, and concealed cells are blank. Search
+queries are limited to 1 KiB and copied text to 64 KiB. Snapshot positions are
+stable within one browsing session. Search and selection require an updated daemon.
 
 The client uses buffered full-screen writes with synchronized-output delimiters.
 Terminals that ignore the delimiters still receive buffered writes.

@@ -939,6 +939,7 @@ impl Session {
             mode: 0,
             focused: self.copy.or_else(|| self.model.focused_window()),
             scrollback: self.copy,
+            history_available: self.copy.is_some(),
             regions: vec![],
             navigation: vec![],
             image_assets: vec![],
@@ -1108,7 +1109,10 @@ impl Session {
         if self.copy.is_none() {
             crate::ui::decorate(&mut grid, &self.model, &self.config, &self.name, &titles);
         } else if grid.height > 2 {
-            let label = format!(" weave / {}  COPY / PgUp PgDn  Esc returns live", self.name);
+            let label = format!(
+                " COPY / {}   / search   v select   y copy   PgUp PgDn   Esc live",
+                self.name
+            );
             crate::ui::text(&mut grid, (0, 0), self.size.0, &label, &focus, &bg, true);
         }
         grid

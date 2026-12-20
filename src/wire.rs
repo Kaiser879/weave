@@ -60,6 +60,10 @@ pub enum Request {
         lease: u64,
         lines: i32,
     },
+    History {
+        lease: u64,
+        target: WindowId,
+    },
     Live {
         lease: u64,
     },
@@ -86,6 +90,10 @@ pub enum Response {
         sequence: u64,
         revision: u64,
         grid: Grid,
+    },
+    History {
+        target: WindowId,
+        snapshot: crate::history::Snapshot,
     },
     Revoked,
     Ended,
@@ -116,6 +124,8 @@ pub struct Grid {
     pub focused: Option<WindowId>,
     #[serde(default)]
     pub scrollback: Option<WindowId>,
+    #[serde(default)]
+    pub history_available: bool,
     pub workspaces: Vec<(u64, String, usize)>,
     pub regions: Vec<HitRegion>,
     #[serde(default)]
@@ -286,6 +296,7 @@ mod tests {
             mode: 0,
             focused: None,
             scrollback: None,
+            history_available: false,
             workspaces: vec![],
             regions: vec![],
             navigation: vec![],

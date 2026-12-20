@@ -299,6 +299,7 @@ pub fn run() -> Result<()> {
                                 | Request::Mouse { lease, .. }
                                 | Request::Resize { lease, .. }
                                 | Request::Act { lease, .. }
+                                | Request::History { lease, .. }
                                 | Request::Scroll { lease, .. }
                                 | Request::Live { lease }
                                 | Request::Detach { lease } => *lease,
@@ -319,6 +320,23 @@ pub fn run() -> Result<()> {
                                 Request::Resize { width, height, .. } => s.resize(width, height)?,
                                 Request::Act { action, .. } => s.act(action, &socket)?,
                                 Request::Scroll { lines, .. } => s.scroll(lines),
+                                Request::History { target, .. } => {
+                                    ensure!(s.copy == Some(target), "history source changed");
+                                    ensure!(
+                                        peers[id].replies.is_empty(),
+                                        "previous reply still queued"
+                                    );
+                                    let snapshot = s
+                                        .jobs
+                                        .get(&target)
+                                        .context("history source closed")?
+                                        .runtime
+                                        .history()?;
+                                    peers
+                                        .get_mut(id)
+                                        .unwrap()
+                                        .reply(Response::History { target, snapshot })?;
+                                }
                                 Request::Live { .. } => s.live(),
                                 Request::Detach { .. } => {
                                     s.live();

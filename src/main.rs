@@ -2,6 +2,7 @@ mod actions;
 mod client;
 mod config;
 mod graphics;
+mod history;
 mod image_output;
 mod ipc;
 mod layout;

@@ -27,9 +27,13 @@ local PTY checks in `verify_keybindings.py`, `verify_terminal.py`, and
 `capture_showcase.py` passed. These cover custom prefixes, unbinding, palette
 dispatch, help at narrow and wide sizes, application input, and reconnect.
 
-## 2. History search and text copy
+## M2. History search and text copy
 
-Status: pending. Depends on phase 1.
+Status: implemented in the working tree.
+
+Logical lines are identified by their start offsets in an immutable snapshot.
+The client reflows display rows independently. On source exit it retains the
+selection in its local buffer and restores live input.
 
 - Expose bounded history through stable line identifiers and logical text coordinates.
 - Add search, match navigation, selection, and Unicode-aware extraction across soft wraps.
@@ -39,6 +43,10 @@ Status: pending. Depends on phase 1.
 
 Acceptance: exact Unicode extraction; correct soft-wrap handling; selection remains valid
 through output, resize, source exit, and history eviction. Cover clipboard-unavailable fallback.
+
+The 59 Rust tests and the isolated history PTY check passed. The PTY captures
+the exact OSC 52 bytes without touching the desktop clipboard and checks the
+local fallback after resize, history eviction, and source exit.
 
 ## 3. Public read/send/wait/events interface
 

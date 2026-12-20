@@ -17,6 +17,7 @@ pub enum Operation {
     Open(Panel),
     Appearance(&'static str),
     Scrollback,
+    PasteBuffer,
     Detach,
 }
 pub struct ActionSpec {
@@ -151,6 +152,12 @@ actions![
         "Browse scrollback",
         "u",
         Operation::Scrollback
+    ),
+    (
+        "paste-buffer",
+        "Paste copied text",
+        "y",
+        Operation::PasteBuffer
     ),
     ("detach", "Detach", "d", Operation::Detach),
     ("toggle-motion", "Toggle reduced motion", "R", A("motion")),

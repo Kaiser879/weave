@@ -86,7 +86,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         let bindings = Bindings::compile(&config.keybindings, config.prefix)?;
         let list: Vec<_> = actions::ACTIONS.iter().map(|a| serde_json::json!({
             "name": a.name, "label": a.label, "key": bindings.key(a.name),
-            "interactive": matches!(a.operation, Operation::Open(_) | Operation::Scrollback | Operation::Detach)
+            "interactive": matches!(a.operation, Operation::Open(_) | Operation::Scrollback | Operation::PasteBuffer | Operation::Detach)
         })).collect();
         println!("{}", serde_json::to_string_pretty(&list)?);
         return Ok(());
@@ -301,6 +301,33 @@ enum Overlay {
     Help,
     Command,
 }
+fn paste_text(stream: &mut UnixStream, lease: u64, grid: Option<&Grid>, text: &str) -> Result<()> {
+    let Some(g) = grid else { return Ok(()) };
+    let Some(target) = g.focused else {
+        return Ok(());
+    };
+    let bracketed = g.mode & 2 != 0;
+    let mut bytes = Vec::new();
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[200~");
+    }
+    bytes.extend_from_slice(text.as_bytes());
+    if bracketed {
+        bytes.extend_from_slice(b"\x1b[201~");
+    }
+    for chunk in bytes.chunks(16384) {
+        ipc::send(
+            stream,
+            &Request::Paste {
+                lease,
+                target,
+                bytes: chunk.to_vec(),
+            },
+        )?;
+    }
+    Ok(())
+}
+
 fn interactive(name: &str, takeover: bool) -> Result<()> {
     if std::env::var("TERM").as_deref() == Ok("dumb") {
         return snapshot(&["snapshot".into(), name.into()]);
@@ -350,6 +377,11 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
     let mut notice = String::new();
     let mut redraw = true;
     let mut pending_action = None;
+    let mut history: Option<crate::history::View> = None;
+    let mut deferred = std::collections::VecDeque::new();
+    let mut fetching = false;
+    let mut buffer = String::new();
+    let mut entering_history = None;
     let result = (|| -> Result<()> {
         while !stop.load(Ordering::Relaxed) {
             while let Ok(response) = rx.try_recv() {
@@ -365,6 +397,27 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                                 .is_none_or(|(x, y)| x < new.width && y < new.height),
                             "invalid frame cursor"
                         );
+                        if grid.as_ref().and_then(|g: &Grid| g.scrollback) != new.scrollback {
+                            if new.scrollback.is_none() {
+                                deferred.clear();
+                            }
+                            entering_history = None;
+                            fetching = false;
+                            if new.scrollback.is_some() {
+                                notice.clear();
+                            }
+                            prefix = false;
+                            overlay = Overlay::None;
+                            if let Some(view) = history.take() {
+                                if let Some(text) = view.selected_text() {
+                                    buffer = text.to_owned();
+                                    notice = "Selection saved in Weave buffer".into();
+                                }
+                            }
+                        }
+                        if let Some(view) = &mut history {
+                            view.resize(new.width, new.height);
+                        }
                         let previous = grid.replace(new);
                         if matches!(overlay, Overlay::Picker | Overlay::Navigator) {
                             let prior = entries(&overlay, &query, previous.as_ref(), &bindings);
@@ -378,7 +431,25 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         }
                         redraw = true;
                     }
+                    Response::History { target, snapshot } => {
+                        if let Some(g) = grid
+                            .as_ref()
+                            .filter(|g| g.scrollback == Some(target) && fetching)
+                        {
+                            ensure!(
+                                snapshot.text.len() <= crate::history::MAX_TEXT
+                                    && snapshot.text.is_char_boundary(snapshot.top),
+                                "invalid history snapshot"
+                            );
+                            fetching = false;
+                            history = Some(crate::history::View::new(snapshot, g.width, g.height));
+                            redraw = true;
+                        }
+                    }
                     Response::Error { message } => {
+                        deferred.clear();
+                        fetching = false;
+                        entering_history = None;
                         notice = message;
                         redraw = true;
                     }
@@ -425,8 +496,20 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                             notice = e.to_string();
                         }
                     }
+                    Operation::PasteBuffer => {
+                        if buffer.is_empty() {
+                            notice = "Weave buffer is empty".into();
+                        } else {
+                            paste_text(&mut stream, lease, grid.as_ref(), &buffer)?;
+                        }
+                    }
                     Operation::Scrollback => {
-                        ipc::send(&mut stream, &Request::Scroll { lease, lines: 20 })?
+                        if grid.as_ref().is_some_and(|g| g.focused.is_some()) {
+                            ipc::send(&mut stream, &Request::Scroll { lease, lines: 20 })?;
+                            entering_history = Some(std::time::Instant::now());
+                        } else {
+                            notice = "No focused terminal".into();
+                        }
                     }
                     Operation::Detach => {
                         ipc::send(&mut stream, &Request::Detach { lease })?;
@@ -437,6 +520,14 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
             }
             if redraw {
                 if let Some(grid) = &grid {
+                    let mut preview;
+                    let grid = if let Some(view) = &history {
+                        preview = grid.clone();
+                        view.render(&mut preview);
+                        &preview
+                    } else {
+                        grid
+                    };
                     draw(
                         grid,
                         &overlay,
@@ -462,11 +553,30 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
             if terminal_fd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
                 return Ok(());
             }
-            if !event::poll(Duration::from_millis(16))? {
+            // Buffer fast follow-up keys until the daemon confirms read-only mode.
+            if entering_history.is_some_and(|start| start.elapsed() >= Duration::from_secs(3)) {
+                entering_history = None;
+                deferred.clear();
+                notice = "Could not enter scrollback".into();
+                redraw = true;
+            }
+            let waiting = entering_history.is_some() || fetching;
+            let copy = grid.as_ref().is_some_and(|g| g.scrollback.is_some());
+            let event = if !waiting && !deferred.is_empty() {
+                deferred.pop_front().unwrap()
+            } else {
+                if !event::poll(Duration::from_millis(16))? {
+                    continue;
+                }
+                event::read()?
+            };
+            if waiting && matches!(event, Event::Key(_) | Event::Paste(_)) {
+                if deferred.len() < 1024 && !matches!(&event, Event::Paste(s) if s.len()>1024) {
+                    deferred.push_back(event);
+                }
                 continue;
             }
-            let copy = grid.as_ref().is_some_and(|g| g.scrollback.is_some());
-            match event::read()? {
+            match event {
                 Event::Resize(w, h) => ipc::send(
                     &mut stream,
                     &Request::Resize {
@@ -476,6 +586,11 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                     },
                 )?,
                 Event::Paste(text) => {
+                    if let Some(view) = &mut history {
+                        view.append(&text);
+                        redraw = true;
+                        continue;
+                    }
                     if !matches!(overlay, Overlay::None | Overlay::Help) {
                         query.extend(text.chars().map(|c| if c.is_control() { ' ' } else { c }));
                         selected = 0;
@@ -483,28 +598,8 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         continue;
                     }
                     if overlay == Overlay::None && !copy {
-                        let target = grid.as_ref().and_then(|g| g.focused);
-                        if let Some(target) = target {
-                            let bracketed = grid.as_ref().is_some_and(|g| g.mode & 2 != 0);
-                            let mut bytes = vec![];
-                            if bracketed {
-                                bytes.extend_from_slice(b"\x1b[200~");
-                            }
-                            bytes.extend(text.as_bytes());
-                            if bracketed {
-                                bytes.extend_from_slice(b"\x1b[201~");
-                            }
-                            for chunk in bytes.chunks(16384) {
-                                ipc::send(
-                                    &mut stream,
-                                    &Request::Paste {
-                                        lease,
-                                        target,
-                                        bytes: chunk.to_vec(),
-                                    },
-                                )?;
-                            }
-                        }
+                        paste_text(&mut stream, lease, grid.as_ref(), &text)?;
+                        notice.clear();
                     }
                 }
                 Event::Mouse(mouse) => {
@@ -661,6 +756,59 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         continue;
                     }
                     if copy {
+                        if let Some(view) = &mut history {
+                            use crate::history::Effect;
+                            match view.key(key) {
+                                Effect::Stay => {}
+                                Effect::Live => {
+                                    history = None;
+                                    deferred.clear();
+                                    ipc::send(&mut stream, &Request::Live { lease })?;
+                                }
+                                Effect::Copy { text, clipboard } => {
+                                    buffer = text;
+                                    if clipboard {
+                                        use base64::Engine;
+                                        let encoded = base64::engine::general_purpose::STANDARD
+                                            .encode(buffer.as_bytes());
+                                        let mut out = io::stdout().lock();
+                                        write!(out, "\x1b]52;c;{encoded}\x07")?;
+                                        out.flush()?;
+                                    }
+                                    history = None;
+                                    deferred.clear();
+                                    ipc::send(&mut stream, &Request::Live { lease })?;
+                                    notice =
+                                        format!("Copied {} bytes to Weave buffer", buffer.len());
+                                }
+                            }
+                            continue;
+                        }
+                        if matches!(
+                            key.code,
+                            KeyCode::Char('/' | 'v' | 'V' | 'y' | 'Y' | 'h' | 'l' | 'g' | 'G')
+                                | KeyCode::Left
+                                | KeyCode::Right
+                                | KeyCode::Home
+                                | KeyCode::End
+                        ) {
+                            let g = grid.as_ref().unwrap();
+                            if g.history_available {
+                                notice.clear();
+                                fetching = true;
+                                deferred.push_front(Event::Key(key));
+                                ipc::send(
+                                    &mut stream,
+                                    &Request::History {
+                                        lease,
+                                        target: g.scrollback.unwrap(),
+                                    },
+                                )?;
+                            } else {
+                                notice = "History search requires an updated daemon".into();
+                            }
+                            continue;
+                        }
                         match key.code {
                             KeyCode::Esc | KeyCode::Char('q') => {
                                 ipc::send(&mut stream, &Request::Live { lease })?;
@@ -705,6 +853,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                         continue;
                     }
                     if !bytes.is_empty() {
+                        notice.clear();
                         ipc::send(&mut stream, &Request::Input { lease, bytes })?;
                     }
                 }
