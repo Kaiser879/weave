@@ -49,6 +49,9 @@ weave column focus left|right | move left|right
 weave column consume | expel | center | maximize
 weave column width auto|1/3|1/2|1/1|CELLS | width --preset next
 weave window focus up|down | move up|down | height +1|-1
+weave attention [TEXT] [--window tID]
+weave attention ack [tID...] [--window tID]
+weave status TEXT [--window tID] | status --clear
 weave view zoom|workspace-zoom|restore|present|show-all
 weave scroll LINES | live
 weave read NAME [--json]
@@ -166,7 +169,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         "wait" => wait(&args),
         "events" => events(&args),
         "list" | "end" | "shutdown" | "info" | "exits" | "workspace" | "window" | "column"
-        | "view" | "scroll" | "live" | "action" => {
+        | "view" | "scroll" | "live" | "action" | "attention" | "status" => {
             let value = command(session, origin, args)?;
             println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(())

@@ -159,6 +159,24 @@ actions![
         "y",
         Operation::PasteBuffer
     ),
+    (
+        "next-attention",
+        "Next attention",
+        "!",
+        L(Action::Attention(1))
+    ),
+    (
+        "previous-attention",
+        "Previous attention",
+        "@",
+        L(Action::Attention(-1))
+    ),
+    (
+        "acknowledge",
+        "Acknowledge attention",
+        "A",
+        L(Action::Acknowledge)
+    ),
     ("detach", "Detach", "d", Operation::Detach),
     ("toggle-motion", "Toggle reduced motion", "R", A("motion")),
     ("toggle-theme", "Cycle theme", "T", A("theme")),

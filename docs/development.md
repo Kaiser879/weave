@@ -103,4 +103,5 @@ Action and history regressions use an isolated socket and outer PTY with the cap
 python3 scripts/verify_keybindings.py --binary target/debug/weave
 python3 scripts/verify_history.py --binary target/debug/weave
 python3 scripts/verify_api.py --binary target/debug/weave
+python3 scripts/verify_attention.py --binary target/debug/weave
 ```

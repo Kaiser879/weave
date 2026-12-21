@@ -92,6 +92,7 @@ Background workspaces and hidden windows keep their last PTY size until they are
 | Event subscriber queue | 32 queued responses |
 | Send text | 64 KiB |
 | Wait timeout | 300000 ms |
+| Report text | 256 characters |
 | Recent exits | 64 |
 
 Scrollback obeys both `history_lines` and a grid-cell reserve derived from `history_bytes`.

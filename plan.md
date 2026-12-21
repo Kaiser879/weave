@@ -74,7 +74,13 @@ the JSON CLI commands.
 
 ## M4. Program status and attention navigation
 
-Status: pending. Depends on phase 3.
+Status: complete.
+
+Process lifecycle, explicit status labels, and attention reports are separate window
+state. Reports are available through CLI and JSON management commands, using the
+invoking window environment for shell integration. The sidebar shows attention and
+status indicators; configurable actions cycle attention and acknowledge explicitly.
+Exit events carry the window ID, status or error, and PID.
 
 - Separate process lifecycle from attention state.
 - Support explicit status and attention reports through the CLI/API, with optional shell integration.
@@ -83,6 +89,10 @@ Status: pending. Depends on phase 3.
 
 Acceptance: a background pane requests attention, becomes discoverable, and clears its
 indicator on acknowledgement. Exit and failure events carry accurate process identity.
+
+The isolated `verify_attention.py` check and Rust suite cover reporting, sidebar
+indicators, navigation, acknowledgement, status clearing, validation errors, and
+exit-event process identity.
 
 ## 5. Terminal popups
 

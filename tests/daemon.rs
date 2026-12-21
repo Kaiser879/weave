@@ -46,3 +46,21 @@ fn layout_recovery() {
             .success()
     );
 }
+
+#[test]
+fn status_attention_and_process_identity() {
+    let output = Command::new("python3")
+        .args([
+            "scripts/verify_attention.py",
+            "--binary",
+            env!("CARGO_BIN_EXE_weave"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

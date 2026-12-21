@@ -23,6 +23,8 @@ pub struct Terminal {
     pub workspace: crate::model::WorkspaceId,
     pub title: String,
     pub hidden: bool,
+    pub status: Option<String>,
+    pub attention: Option<String>,
 }
 
 pub struct Row {
@@ -87,9 +89,13 @@ fn rows(model: &Model, titles: &[Terminal]) -> Vec<Row> {
                 .iter()
                 .filter(|t| t.workspace == ws.id && t.hidden)
                 .count();
+        let attention = titles
+            .iter()
+            .filter(|t| t.workspace == ws.id && t.attention.is_some())
+            .count();
         rows.push(Row {
             label: format!(
-                "{} {}  {}",
+                "{} {}  {}{}",
                 if model.focused == Some(ws.id) {
                     "*"
                 } else if model.shown.contains(&ws.id) {
@@ -98,7 +104,12 @@ fn rows(model: &Model, titles: &[Terminal]) -> Vec<Row> {
                     " "
                 },
                 ws.name,
-                count
+                count,
+                if attention > 0 {
+                    format!(" !{attention}")
+                } else {
+                    String::new()
+                }
             ),
             args: vec!["workspace".into(), "focus".into(), format!("w{}", ws.id.0)],
             active: model.focused == Some(ws.id),
@@ -106,14 +117,20 @@ fn rows(model: &Model, titles: &[Terminal]) -> Vec<Row> {
         });
         for column in &ws.columns {
             for window in &column.windows {
-                let title = titles
-                    .iter()
-                    .find(|t| t.id == window.id)
-                    .map(|t| t.title.as_str())
-                    .unwrap_or("terminal");
+                let terminal = titles.iter().find(|t| t.id == window.id);
+                let title = terminal.map(|t| t.title.as_str()).unwrap_or("terminal");
+                let status = terminal
+                    .and_then(|t| t.status.as_deref())
+                    .map(|status| format!(" [{status}]"))
+                    .unwrap_or_default();
                 rows.push(Row {
                     label: format!(
-                        "  {} t{} {}",
+                        " {} {} t{} {}{status}",
+                        if terminal.is_some_and(|t| t.attention.is_some()) {
+                            "!"
+                        } else {
+                            " "
+                        },
                         if model.focused_window() == Some(window.id) {
                             ">"
                         } else {
@@ -129,8 +146,22 @@ fn rows(model: &Model, titles: &[Terminal]) -> Vec<Row> {
             }
         }
         for terminal in titles.iter().filter(|t| t.hidden && t.workspace == ws.id) {
+            let status = terminal
+                .status
+                .as_deref()
+                .map(|status| format!(" [{status}]"))
+                .unwrap_or_default();
             rows.push(Row {
-                label: format!("    t{} {} [hidden]", terminal.id.0, terminal.title),
+                label: format!(
+                    " {}   t{} {} [hidden]{status}",
+                    if terminal.attention.is_some() {
+                        "!"
+                    } else {
+                        " "
+                    },
+                    terminal.id.0,
+                    terminal.title
+                ),
                 args: vec![
                     "window".into(),
                     "show".into(),
@@ -301,15 +332,20 @@ pub fn decorate(grid: &mut Grid, model: &Model, config: &Config, name: &str, tit
     }
 
     if footer_height(config, grid.height) > 0 {
-        let hints = [
+        let mut hints: Vec<_> = [
             hint_for("spawn", "new"),
             hint_for("navigator", "navigate"),
             hint_for("palette", "actions"),
         ]
         .into_iter()
         .flatten()
-        .collect::<Vec<_>>()
-        .join("  ");
+        .collect();
+        if titles.iter().any(|terminal| terminal.attention.is_some()) {
+            if let Some(hint) = hint_for("next-attention", "attention") {
+                hints.push(hint);
+            }
+        }
+        let hints = hints.join("  ");
         let mut label = format!(" {} terminals", titles.len());
         if !hints.is_empty() {
             label.push_str("  |  ");

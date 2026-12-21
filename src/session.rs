@@ -37,6 +37,14 @@ pub struct Job {
     pub closing: Option<Instant>,
     pub size: (u16, u16),
 }
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Report {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<String>,
+}
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Hidden {
     workspace: WorkspaceId,
@@ -60,6 +68,7 @@ pub struct Session {
     pub dirty: bool,
     pub copy: Option<WindowId>,
     pub last_frame: Option<Grid>,
+    reports: BTreeMap<WindowId, Report>,
     events: EventLog,
 }
 
@@ -104,6 +113,7 @@ impl Session {
             dirty: true,
             copy: None,
             last_frame: None,
+            reports: BTreeMap::new(),
             events: EventLog::default(),
         };
         result.motion.transition_duration =
@@ -427,6 +437,12 @@ impl Session {
                 let id = self.model.focused_window().context("no focused window")?;
                 self.close(id, false)?;
             }
+            Action::Attention(direction) => self.focus_attention(direction)?,
+            Action::Acknowledge => {
+                if let Some(id) = self.model.focused_window() {
+                    self.acknowledge(&[id])?;
+                }
+            }
             _ => {
                 let count = self
                     .model
@@ -449,6 +465,7 @@ impl Session {
     fn close(&mut self, id: WindowId, force: bool) -> Result<()> {
         let Some(job) = self.jobs.get_mut(&id) else {
             self.remove(id).context("unknown window")?;
+            self.reports.remove(&id);
             return Ok(());
         };
         job.runtime.hangup(force)?;
@@ -491,6 +508,7 @@ impl Session {
             }
             self.remove(id);
             self.jobs.remove(&id);
+            self.reports.remove(&id);
             if self.copy == Some(id) {
                 self.copy = None;
             }
@@ -624,6 +642,94 @@ impl Session {
             text,
         })
     }
+    fn attention_windows(&self) -> Vec<WindowId> {
+        let mut ids: Vec<_> = self
+            .reports
+            .iter()
+            .filter(|(id, report)| report.attention.is_some() && self.owner(**id).is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort_unstable();
+        ids
+    }
+    fn report_target(&self, target: Option<&str>, origin: Option<u64>) -> Result<WindowId> {
+        match target {
+            Some(target) => self.target_window(Some(target)),
+            None => origin
+                .map(WindowId)
+                .filter(|id| self.owner(*id).is_some())
+                .or_else(|| self.model.focused_window())
+                .context("no target window"),
+        }
+    }
+    fn validate_report(text: &str) -> Result<()> {
+        ensure!(
+            !text.trim().is_empty()
+                && text.chars().count() <= 256
+                && !text.chars().any(char::is_control),
+            "report text must be 1..256 printable characters"
+        );
+        Ok(())
+    }
+    fn set_status(&mut self, id: WindowId, status: Option<String>) -> Result<()> {
+        ensure!(self.owner(id).is_some(), "unknown window");
+        if let Some(text) = &status {
+            Self::validate_report(text)?;
+        }
+        let report = self.reports.entry(id).or_default();
+        report.status = status;
+        if report.status.is_none() && report.attention.is_none() {
+            self.reports.remove(&id);
+        }
+        self.dirty = true;
+        Ok(())
+    }
+    fn request_attention(&mut self, id: WindowId, message: String) -> Result<()> {
+        ensure!(self.owner(id).is_some(), "unknown window");
+        Self::validate_report(&message)?;
+        self.reports.entry(id).or_default().attention = Some(message);
+        self.dirty = true;
+        Ok(())
+    }
+    fn acknowledge(&mut self, targets: &[WindowId]) -> Result<Vec<WindowId>> {
+        ensure!(
+            targets.iter().all(|target| self.owner(*target).is_some()),
+            "unknown window"
+        );
+        let mut acknowledged = vec![];
+        for target in targets {
+            if let Some(report) = self.reports.get_mut(target) {
+                if report.attention.take().is_some() {
+                    acknowledged.push(*target);
+                }
+                if report.status.is_none() && report.attention.is_none() {
+                    self.reports.remove(target);
+                }
+            }
+        }
+        if !acknowledged.is_empty() {
+            self.dirty = true;
+        }
+        Ok(acknowledged)
+    }
+    fn focus_attention(&mut self, direction: i32) -> Result<()> {
+        ensure!(
+            (-1..=1).contains(&direction),
+            "attention direction must be -1..1"
+        );
+        let windows = self.attention_windows();
+        ensure!(!windows.is_empty(), "no windows need attention");
+        let current = self
+            .model
+            .focused_window()
+            .and_then(|id| windows.iter().position(|window| *window == id));
+        let next = match current {
+            Some(index) => (index as i32 + direction).rem_euclid(windows.len() as i32) as usize,
+            None if direction > 0 => 0,
+            None => windows.len() - 1,
+        };
+        self.focus(windows[next])
+    }
     pub fn send(&mut self, target: WindowId, text: &str, submit: bool) -> Result<usize> {
         ensure!(
             text.len() <= wire::MAX_SEND_BYTES,
@@ -650,10 +756,12 @@ impl Session {
     pub fn command(&mut self, args: &[String], origin: Option<u64>, socket: &str) -> Result<Value> {
         let model = self.model.clone();
         let hidden = self.hidden.clone();
+        let reports = self.reports.clone();
         let result = self.command_inner(args, origin, socket);
         if result.is_err() {
             self.model = model;
             self.hidden = hidden;
+            self.reports = reports;
         }
         result
     }
@@ -675,6 +783,7 @@ impl Session {
         let column_option = take_option(&mut args, "--column")?;
         let follow = take_flag(&mut args, "--follow");
         let force = take_flag(&mut args, "--force");
+        let clear = take_flag(&mut args, "--clear");
         let origin_ws = origin.and_then(|id| self.owner(WindowId(id)));
         let workspace = workspace_option
             .as_deref()
@@ -727,6 +836,50 @@ impl Session {
                 _ => bail!("unknown appearance option"),
             },
             ["info"] => return Ok(self.info()),
+            ["attention", "ack", targets @ ..] => {
+                let ids = if targets.is_empty() {
+                    vec![self.report_target(window_option.as_deref(), origin)?]
+                } else {
+                    targets
+                        .iter()
+                        .map(|target| self.target_window(Some(target)))
+                        .collect::<Result<Vec<_>>>()?
+                };
+                let acknowledged = self.acknowledge(&ids)?;
+                result = json!({
+                    "acknowledged": acknowledged
+                        .iter()
+                        .map(|id| format!("t{}", id.0))
+                        .collect::<Vec<_>>()
+                });
+            }
+            ["attention", message @ ..] => {
+                let id = self.report_target(window_option.as_deref(), origin)?;
+                let message = if message.is_empty() {
+                    "attention".to_owned()
+                } else {
+                    message.join(" ")
+                };
+                self.request_attention(id, message)?;
+                result = json!({
+                    "window": format!("t{}", id.0),
+                    "attention": self.reports.get(&id).and_then(|r| r.attention.clone())
+                });
+            }
+            ["status", text @ ..] => {
+                let id = self.report_target(window_option.as_deref(), origin)?;
+                let status = if clear {
+                    None
+                } else {
+                    ensure!(!text.is_empty(), "status requires text or --clear");
+                    Some(text.join(" "))
+                };
+                self.set_status(id, status)?;
+                result = json!({
+                    "window": format!("t{}", id.0),
+                    "status": self.reports.get(&id).and_then(|r| r.status.clone())
+                });
+            }
             ["workspace", "current"] => {
                 let id = workspace.context("no current workspace")?;
                 let ws = self.model.workspace(id).unwrap();
@@ -996,6 +1149,7 @@ impl Session {
                     .iter()
                     .flat_map(|w| &w.columns)
                     .find(|c| c.windows.iter().any(|w| w.id == id));
+                let report = self.reports.get(&id);
                 json!({
                     "id":format!("t{}",id.0),
                     "pid":job.and_then(|j|j.runtime.pid().ok()),
@@ -1003,7 +1157,10 @@ impl Session {
                     "hidden":self.hidden.contains_key(&id),
                     "size":job.map(|j|j.size),
                     "closing":job.is_some_and(|j|j.closing.is_some()),
+                    "lifecycle": if job.is_none() { "empty" } else if job.is_some_and(|j|j.closing.is_some()) { "closing" } else { "running" },
                     "title":job.map_or("empty",|j|j.title.as_str()),
+                    "status":report.and_then(|r|r.status.clone()),
+                    "attention":report.and_then(|r|r.attention.clone()),
                     "column":column.map(|c|format!("c{}",c.id.0))
                 })
             })
@@ -1024,6 +1181,7 @@ impl Session {
             .collect();
         json!({"id":self.id,"name":self.name,"revision":self.revision,"sequence":self.events.sequence(),"size":self.size,
             "focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
+            "attention":self.attention_windows().len(),
             "workspaces":workspaces,"windows":windows})
     }
     pub fn compose(&mut self) -> Grid {
@@ -1283,6 +1441,8 @@ impl Session {
                     .get(&id)
                     .map_or_else(|| "empty".into(), |j| j.title.clone()),
                 hidden: self.hidden.contains_key(&id),
+                status: self.reports.get(&id).and_then(|r| r.status.clone()),
+                attention: self.reports.get(&id).and_then(|r| r.attention.clone()),
             })
             .collect();
         if self.copy.is_none() {
@@ -1448,5 +1608,58 @@ mod shell_tests {
         })();
         let _ = std::fs::remove_dir_all(root);
         result
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+
+    fn session_with_windows() -> Result<(Session, WindowId, WindowId)> {
+        let mut session = Session::blank("s1".into(), "main".into(), Config::default())?;
+        let workspace = session.create_workspace("main")?;
+        session.model.shown.push(workspace);
+        session.model.focused = Some(workspace);
+        session.model.spawn(Fixture::Shell);
+        let first = session.model.focused_window().unwrap();
+        session.model.spawn(Fixture::Shell);
+        let second = session.model.focused_window().unwrap();
+        Ok((session, first, second))
+    }
+
+    #[test]
+    fn reports_validate_navigate_and_acknowledge_separately() -> Result<()> {
+        let (mut session, first, second) = session_with_windows()?;
+        session.set_status(first, Some("building".into()))?;
+        session.request_attention(first, "first".into())?;
+        session.request_attention(second, "second".into())?;
+        assert!(session.set_status(first, Some("bad\n".into())).is_err());
+        assert!(session.request_attention(first, " ".into()).is_err());
+        session.focus(first)?;
+        session.focus_attention(1)?;
+        assert_eq!(session.model.focused_window(), Some(second));
+        session.focus_attention(1)?;
+        assert_eq!(session.model.focused_window(), Some(first));
+        session.focus_attention(-1)?;
+        assert_eq!(session.model.focused_window(), Some(second));
+        let acknowledged = session.acknowledge(&[second])?;
+        assert_eq!(acknowledged, vec![second]);
+        assert_eq!(
+            session
+                .reports
+                .get(&second)
+                .and_then(|r| r.attention.clone()),
+            None
+        );
+        assert_eq!(
+            session
+                .reports
+                .get(&first)
+                .and_then(|r| r.status.as_deref()),
+            Some("building")
+        );
+        session.acknowledge(&[first])?;
+        assert!(session.acknowledge(&[WindowId(999)]).is_err());
+        Ok(())
     }
 }

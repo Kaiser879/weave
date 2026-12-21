@@ -206,6 +206,28 @@ The socket protocol is version 3. Error responses carry a stable `code`
 `busy`, `internal`) and a message. Scripts should end sessions and run `weave shutdown`
 with the old executable before starting a new daemon.
 
+## Status and attention
+
+Scripts and shells can report a window's status and request attention explicitly:
+
+```sh
+weave status --window t2 building
+weave status --window t2 --clear
+weave attention --window t2 'build finished'
+weave attention ack t2
+```
+
+Inside a managed shell, omit `--window`; Weave uses `WEAVE_WINDOW` and `WEAVE_SESSION`.
+Attention and status are separate from process lifecycle. `weave window list` and
+`weave info` report `lifecycle`, `status`, and `attention` per window. The sidebar
+marks attention windows with `!` and shows status labels in brackets. Attention stays
+until an explicit acknowledgement, the `acknowledge` action, or the window exits.
+Silence does not imply completion.
+
+Prefix actions `!` (next attention), `@` (previous attention), and `A` (acknowledge)
+are configurable under the action names `next-attention`, `previous-attention`, and
+`acknowledge`.
+
 ## Recover a layout
 
 On SIGTERM, SIGINT, or SIGHUP, the daemon saves the layout beside its socket.

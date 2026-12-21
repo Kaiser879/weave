@@ -151,6 +151,8 @@ pub enum Action {
     Restore,
     ShowAll,
     HideWorkspace,
+    Attention(i32),
+    Acknowledge,
 }
 
 impl Model {
@@ -254,7 +256,8 @@ impl Model {
             | Action::Window(n)
             | Action::Workspace(n)
             | Action::MoveColumn(n)
-            | Action::MoveWindow(n) => {
+            | Action::MoveWindow(n)
+            | Action::Attention(n) => {
                 ensure!((-1..=1).contains(&n), "navigation direction must be -1..1")
             }
             Action::Height(n) => {
