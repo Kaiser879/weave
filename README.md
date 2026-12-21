@@ -15,6 +15,32 @@ See [limits and compatibility](docs/limits.md) for supported terminal behavior.
 
 ## Install and start
 
+### Prebuilt Linux releases
+
+Download a versioned installer from [GitHub Releases](https://github.com/Kaiser879/weave/releases).
+For example, to install `v0.1.0`:
+
+```sh
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fL \
+  https://github.com/Kaiser879/weave/releases/download/v0.1.0/install.sh -o install-weave.sh
+# Inspect the downloaded script before running it.
+sh install-weave.sh --version v0.1.0
+export PATH="$HOME/.local/bin:$PATH"
+weave new --attach main
+```
+
+The installer verifies the archive's SHA-256 before installation. Linux x86-64
+requires glibc 2.35+; Linux ARM64 requires glibc 2.39+. The host must provide
+`xterm-256color` terminfo. Alpine/musl, older glibc, and other architectures need
+a source build. `--prefix /absolute/path` selects the installation prefix.
+No root access, service activation, shell-profile edits, or daemon termination is
+performed. See [release and installation details](docs/releases.md).
+
+Before upgrading, end sessions and run `weave shutdown` with the old executable.
+Live applications do not migrate between daemon versions.
+
+### Build from source
+
 Install Rust 1.85 or newer, a C toolchain, and the host's `xterm-256color` terminfo.
 On a Linux machine with this repository:
 
