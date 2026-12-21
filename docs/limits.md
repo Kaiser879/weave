@@ -6,7 +6,7 @@ One Linux daemon owns the PTYs and terminal emulators for all sessions.
 Each session allows one interactive attachment. Takeover revokes the previous attachment.
 Read, send, wait and event subscription requests do not take the attachment lease and may
 run concurrently with it. Detach and client transport loss leave applications running while the daemon runs.
-Graceful shutdown saves a version 1 layout to the socket path with `.layout` appended. The file uses mode
+Popups are runtime overlays and are not saved by layout recovery. Graceful shutdown saves a version 1 layout to the socket path with `.layout` appended. The file uses mode
 0600 and atomic replacement. The daemon rejects unsafe, malformed, unsupported,
 or oversized snapshots above 8 MiB before starting any shells. Move a rejected
 file aside while the daemon is stopped to start with an empty registry.
@@ -93,6 +93,7 @@ Background workspaces and hidden windows keep their last PTY size until they are
 | Send text | 64 KiB |
 | Wait timeout | 300000 ms |
 | Report text | 256 characters |
+| Popups per session | 16 |
 | Recent exits | 64 |
 
 Scrollback obeys both `history_lines` and a grid-cell reserve derived from `history_bytes`.

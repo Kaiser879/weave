@@ -61,13 +61,14 @@ impl ErrorCode {
         let message = format!("{error:#}").to_ascii_lowercase();
         if message.contains("unknown session") {
             Self::UnknownSession
-        } else if message.contains("unknown window") {
+        } else if message.contains("unknown window") || message.contains("unknown popup") {
             Self::UnknownTarget
         } else if message.contains("session busy") || message.contains("already attached") {
             Self::Busy
         } else if message.contains("hello required") || message.contains("protocol version") {
             Self::Protocol
-        } else if message.contains("already pending")
+        } else if message.contains("no popup open")
+            || message.contains("already pending")
             || message.contains("already subscribed")
             || message.contains("browsing history")
             || message.contains("unsubscribe before attaching")
@@ -79,6 +80,7 @@ impl ErrorCode {
             || message.contains("must ")
             || message.contains("already")
             || message.contains("unknown command")
+            || message.contains("popup limit")
             || message.contains("unexpected")
         {
             Self::BadRequest

@@ -36,6 +36,45 @@ pub struct Job {
     pub title: String,
     pub closing: Option<Instant>,
     pub size: (u16, u16),
+    pub exited: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupLifetime {
+    Transient,
+    Persistent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PopupMeasure {
+    Cells(u16),
+    Percent(u16),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PopupGeometry {
+    pub width: PopupMeasure,
+    pub height: PopupMeasure,
+    pub x: Option<PopupMeasure>,
+    pub y: Option<PopupMeasure>,
+}
+
+impl Default for PopupGeometry {
+    fn default() -> Self {
+        Self {
+            width: PopupMeasure::Percent(60),
+            height: PopupMeasure::Percent(70),
+            x: None,
+            y: None,
+        }
+    }
+}
+
+pub struct Popup {
+    pub lifetime: PopupLifetime,
+    pub geometry: PopupGeometry,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -69,6 +108,8 @@ pub struct Session {
     pub copy: Option<WindowId>,
     pub last_frame: Option<Grid>,
     reports: BTreeMap<WindowId, Report>,
+    popups: BTreeMap<WindowId, Popup>,
+    popup_order: Vec<WindowId>,
     events: EventLog,
 }
 
@@ -114,6 +155,8 @@ impl Session {
             copy: None,
             last_frame: None,
             reports: BTreeMap::new(),
+            popups: BTreeMap::new(),
+            popup_order: Vec::new(),
             events: EventLog::default(),
         };
         result.motion.transition_duration =
@@ -160,6 +203,7 @@ impl Session {
                 }
             }
         }
+        self.sync_popup_sizes()?;
         self.motion.retarget(&self.layout, Instant::now(), snap);
         self.revision += 1;
         self.dirty = true;
@@ -315,6 +359,7 @@ impl Session {
                 launch,
                 closing: None,
                 size: (80, 24),
+                exited: None,
             },
         );
         Ok(())
@@ -400,6 +445,7 @@ impl Session {
         );
     }
     fn focus(&mut self, id: WindowId) -> Result<()> {
+        self.dismiss_all_popups(false)?;
         if let Some(hidden) = self.hidden.remove(&id) {
             let ws = hidden.workspace;
             self.insert(hidden, ws, true);
@@ -434,8 +480,27 @@ impl Session {
                 self.spawn(ws, &[], socket, cwd.as_deref(), true)?;
             }
             Action::Close => {
+                if let Some(id) = self.active_popup() {
+                    self.remove_popup(id, false)?;
+                    return Ok(());
+                }
                 let id = self.model.focused_window().context("no focused window")?;
                 self.close(id, false)?;
+            }
+            Action::Popup => {
+                self.open_popup(
+                    &[],
+                    PopupGeometry::default(),
+                    PopupLifetime::Transient,
+                    socket,
+                    None,
+                )?;
+                return Ok(());
+            }
+            Action::DismissPopup => {
+                let id = self.active_popup().context("no popup open")?;
+                self.remove_popup(id, false)?;
+                return Ok(());
             }
             Action::Attention(direction) => self.focus_attention(direction)?,
             Action::Acknowledge => {
@@ -477,6 +542,9 @@ impl Session {
         let mut failures = vec![];
         let mut exited = vec![];
         for (id, job) in &mut self.jobs {
+            if job.exited.is_some() {
+                continue;
+            }
             match job.runtime.pump() {
                 Ok(output) => changed |= output,
                 Err(error) => failures.push((*id, error.to_string(), job.runtime.pid().ok())),
@@ -506,21 +574,66 @@ impl Session {
             if let Some(job) = self.jobs.get_mut(&id) {
                 let _ = job.runtime.pump();
             }
-            self.remove(id);
-            self.jobs.remove(&id);
-            self.reports.remove(&id);
-            if self.copy == Some(id) {
-                self.copy = None;
+            let lifetime = self.popups.get(&id).map(|popup| popup.lifetime);
+            match lifetime {
+                Some(PopupLifetime::Transient) => {
+                    self.popups.remove(&id);
+                    self.popup_order.retain(|candidate| *candidate != id);
+                    self.reports.remove(&id);
+                    if self.copy == Some(id) {
+                        self.copy = None;
+                    }
+                    self.jobs.remove(&id);
+                    self.exits
+                        .push(json!({"window":format!("t{}",id.0),"status":&status}));
+                    self.events.record(EventKind::Exit {
+                        window: id,
+                        status: Some(status),
+                        error: None,
+                        pid,
+                    });
+                    self.revision += 1;
+                    self.dirty = true;
+                }
+                Some(PopupLifetime::Persistent) => {
+                    if let Some(job) = self.jobs.get_mut(&id) {
+                        job.exited = Some(status.clone());
+                        job.closing = None;
+                    }
+                    self.exits
+                        .push(json!({"window":format!("t{}",id.0),"status":&status}));
+                    self.events.record(EventKind::Exit {
+                        window: id,
+                        status: Some(status),
+                        error: None,
+                        pid,
+                    });
+                    self.revision += 1;
+                    self.dirty = true;
+                }
+                None => {
+                    let removed = self.remove(id).is_some();
+                    self.jobs.remove(&id);
+                    self.reports.remove(&id);
+                    if self.copy == Some(id) {
+                        self.copy = None;
+                    }
+                    self.exits
+                        .push(json!({"window":format!("t{}",id.0),"status":&status}));
+                    self.events.record(EventKind::Exit {
+                        window: id,
+                        status: Some(status),
+                        error: None,
+                        pid,
+                    });
+                    if removed {
+                        self.reflow(false)?;
+                    } else {
+                        self.revision += 1;
+                        self.dirty = true;
+                    }
+                }
             }
-            self.exits
-                .push(json!({"window":format!("t{}",id.0),"status":&status}));
-            self.events.record(EventKind::Exit {
-                window: id,
-                status: Some(status),
-                error: None,
-                pid,
-            });
-            self.reflow(false)?;
         }
         if self.exits.len() > 64 {
             self.exits.drain(..self.exits.len() - 64);
@@ -542,7 +655,7 @@ impl Session {
             return Ok(());
         }
         if let Some(job) = self.jobs.get_mut(&target) {
-            if job.closing.is_none() {
+            if job.closing.is_none() && job.exited.is_none() {
                 job.runtime.write(bytes)?;
             }
         }
@@ -561,7 +674,13 @@ impl Session {
             return Ok(());
         }
         if let Some(job) = self.jobs.get_mut(&target) {
-            if x == 0 || y == 0 || x > job.size.0 || y > job.size.1 || job.closing.is_some() {
+            if x == 0
+                || y == 0
+                || x > job.size.0
+                || y > job.size.1
+                || job.closing.is_some()
+                || job.exited.is_some()
+            {
                 return Ok(());
             }
             let mode = job.runtime.mode();
@@ -600,16 +719,17 @@ impl Session {
             return Ok(());
         }
         if let Some(job) = self
-            .model
-            .focused_window()
+            .effective_focused()
             .and_then(|id| self.jobs.get_mut(&id))
         {
-            job.runtime.write(bytes)?;
+            if job.closing.is_none() && job.exited.is_none() {
+                job.runtime.write(bytes)?;
+            }
         }
         Ok(())
     }
     pub fn scroll(&mut self, lines: i32) {
-        let target = self.copy.or_else(|| self.model.focused_window());
+        let target = self.copy.or_else(|| self.effective_focused());
         if let Some(id) = target {
             if let Some(job) = self.jobs.get_mut(&id) {
                 job.runtime.scroll(lines.clamp(-10000, 10000));
@@ -730,6 +850,139 @@ impl Session {
         };
         self.focus(windows[next])
     }
+    fn active_popup(&self) -> Option<WindowId> {
+        self.popup_order
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.popups.contains_key(id))
+    }
+    fn effective_focused(&self) -> Option<WindowId> {
+        self.active_popup().or_else(|| self.model.focused_window())
+    }
+    fn sync_popup_sizes(&mut self) -> Result<()> {
+        let bounds = popup_bounds(self.size, &self.config);
+        let sizes: Vec<_> = self
+            .popups
+            .iter()
+            .map(|(id, popup)| {
+                let rect = popup_rect(popup.geometry, bounds);
+                let content = Chrome::Framed.content(rect);
+                (
+                    *id,
+                    content.width.max(2) as u16,
+                    content.height.max(1) as u16,
+                )
+            })
+            .collect();
+        for (id, columns, rows) in sizes {
+            if let Some(job) = self.jobs.get_mut(&id) {
+                if job.size != (columns, rows) {
+                    if job.exited.is_none() {
+                        job.runtime.resize(Size::new(rows, columns)?)?;
+                    }
+                    job.size = (columns, rows);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn open_popup(
+        &mut self,
+        command: &[String],
+        geometry: PopupGeometry,
+        lifetime: PopupLifetime,
+        socket: &str,
+        cwd: Option<&str>,
+    ) -> Result<Value> {
+        ensure!(
+            self.popups.len() < 16,
+            "exceeds popup limit (16 per session)"
+        );
+        ensure!(
+            self.windows().count() + self.popups.len() < 128,
+            "window limit (128) reached"
+        );
+        let bounds = popup_bounds(self.size, &self.config);
+        let rect = popup_rect(geometry, bounds);
+        let content = Chrome::Framed.content(rect);
+        let columns = content.width.max(2) as u16;
+        let rows = content.height.max(1) as u16;
+        let id = WindowId(self.model.id());
+        let launched = (|| -> Result<()> {
+            self.launch(id, command, socket, cwd)?;
+            if let Some(job) = self.jobs.get_mut(&id) {
+                job.launch.restart = Restart::Empty;
+                job.runtime.resize(Size::new(rows, columns)?)?;
+                job.size = (columns, rows);
+            }
+            Ok(())
+        })();
+        if let Err(error) = launched {
+            self.jobs.remove(&id);
+            return Err(error);
+        }
+        self.popups.insert(id, Popup { lifetime, geometry });
+        self.popup_order.push(id);
+        self.revision += 1;
+        self.dirty = true;
+        Ok(self.popup_info(id))
+    }
+    fn remove_popup(&mut self, id: WindowId, force: bool) -> Result<()> {
+        ensure!(self.popups.contains_key(&id), "unknown popup");
+        self.popups.remove(&id);
+        self.popup_order.retain(|candidate| *candidate != id);
+        self.reports.remove(&id);
+        if self.copy == Some(id) {
+            self.copy = None;
+        }
+        if let Some(job) = self.jobs.get(&id) {
+            if job.exited.is_some() {
+                self.jobs.remove(&id);
+            } else {
+                self.close(id, force)?;
+            }
+        }
+        self.revision += 1;
+        self.dirty = true;
+        Ok(())
+    }
+    fn dismiss_all_popups(&mut self, force: bool) -> Result<()> {
+        let ids: Vec<_> = self.popup_order.clone();
+        for id in ids.into_iter().rev() {
+            if self.popups.contains_key(&id) {
+                self.remove_popup(id, force)?;
+            }
+        }
+        Ok(())
+    }
+    fn popup_info(&self, id: WindowId) -> Value {
+        let job = self.jobs.get(&id);
+        let popup = self.popups.get(&id);
+        json!({
+            "id": format!("t{}", id.0),
+            "pid": job.and_then(|j| j.runtime.pid().ok()),
+            "title": job.map_or("popup", |j| j.runtime.title().unwrap_or(&j.title)),
+            "lifetime": popup.map(|p| p.lifetime),
+            "lifecycle": if job.is_some_and(|j| j.exited.is_some()) {
+                "exited"
+            } else if job.is_some_and(|j| j.closing.is_some()) {
+                "closing"
+            } else {
+                "running"
+            },
+            "status": job.and_then(|j| j.exited.clone()),
+            "size": job.map(|j| j.size),
+            "focused": self.active_popup() == Some(id),
+        })
+    }
+    fn popups_info(&self) -> Vec<Value> {
+        self.popup_order
+            .iter()
+            .filter(|id| self.popups.contains_key(id))
+            .map(|id| self.popup_info(*id))
+            .collect()
+    }
     pub fn send(&mut self, target: WindowId, text: &str, submit: bool) -> Result<usize> {
         ensure!(
             text.len() <= wire::MAX_SEND_BYTES,
@@ -750,6 +1003,7 @@ impl Session {
         );
         let job = self.jobs.get_mut(&target).context("unknown window")?;
         ensure!(job.closing.is_none(), "window is closing");
+        ensure!(job.exited.is_none(), "window has exited");
         job.runtime.write(&bytes)?;
         Ok(bytes.len())
     }
@@ -880,6 +1134,76 @@ impl Session {
                     "status": self.reports.get(&id).and_then(|r| r.status.clone())
                 });
             }
+            ["popup", rest @ ..] => {
+                let mut rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
+                let width = take_option(&mut rest, "--width")?;
+                let height = take_option(&mut rest, "--height")?;
+                let x = take_option(&mut rest, "--x")?;
+                let y = take_option(&mut rest, "--y")?;
+                let persistent = take_flag(&mut rest, "--persistent");
+                let transient = take_flag(&mut rest, "--transient");
+                ensure!(
+                    !(persistent && transient),
+                    "choose either --persistent or --transient"
+                );
+                let geometry = PopupGeometry {
+                    width: width
+                        .as_deref()
+                        .map(parse_popup_measure)
+                        .transpose()?
+                        .unwrap_or(PopupGeometry::default().width),
+                    height: height
+                        .as_deref()
+                        .map(parse_popup_measure)
+                        .transpose()?
+                        .unwrap_or(PopupGeometry::default().height),
+                    x: x.as_deref().map(parse_popup_measure).transpose()?,
+                    y: y.as_deref().map(parse_popup_measure).transpose()?,
+                };
+                let lifetime = if persistent {
+                    PopupLifetime::Persistent
+                } else {
+                    PopupLifetime::Transient
+                };
+                let words: Vec<_> = rest.iter().map(String::as_str).collect();
+                match words.as_slice() {
+                    ["open", command @ ..] => {
+                        let command = if command.first() == Some(&"--") {
+                            &command[1..]
+                        } else {
+                            command
+                        };
+                        let command: Vec<_> = command.iter().map(|s| (*s).to_owned()).collect();
+                        return self.open_popup(
+                            &command,
+                            geometry,
+                            lifetime,
+                            socket,
+                            cwd.as_deref(),
+                        );
+                    }
+                    ["list"] => return Ok(json!(self.popups_info())),
+                    ["close", extra @ ..] => {
+                        ensure!(extra.is_empty(), "unexpected popup close argument");
+                        let id = match window_option.as_deref() {
+                            Some(target) => {
+                                let id = WindowId(
+                                    target
+                                        .trim_start_matches('t')
+                                        .parse()
+                                        .context("window must be a stable tID")?,
+                                );
+                                ensure!(self.popups.contains_key(&id), "unknown popup");
+                                id
+                            }
+                            None => self.active_popup().context("no popup open")?,
+                        };
+                        self.remove_popup(id, force)?;
+                        return Ok(json!({"closed": format!("t{}", id.0)}));
+                    }
+                    _ => bail!("unknown popup command; run weave help"),
+                }
+            }
             ["workspace", "current"] => {
                 let id = workspace.context("no current workspace")?;
                 let ws = self.model.workspace(id).unwrap();
@@ -945,6 +1269,7 @@ impl Session {
             }
             ["workspace", "focus", name] => {
                 let id = self.workspace(name)?;
+                self.dismiss_all_popups(false)?;
                 if !self.model.shown.contains(&id) {
                     self.model.shown.push(id);
                 }
@@ -1180,14 +1505,82 @@ impl Session {
             })
             .collect();
         json!({"id":self.id,"name":self.name,"revision":self.revision,"sequence":self.events.sequence(),"size":self.size,
-            "focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
+            "focused":self.effective_focused().map(|id|format!("t{}",id.0)),
+            "layout_focused":self.model.focused_window().map(|id|format!("t{}",id.0)),
+            "popup_focused":self.active_popup().map(|id|format!("t{}",id.0)),
+            "popups":self.popups_info(),
             "attention":self.attention_windows().len(),
             "workspaces":workspaces,"windows":windows})
     }
+    fn render_job(
+        &self,
+        grid: &mut Grid,
+        id: WindowId,
+        job: &Job,
+        content: layout::Rect,
+        clip: layout::Rect,
+        focused: bool,
+    ) {
+        if clip.width <= 0 || clip.height <= 0 {
+            return;
+        }
+        let frame = job.runtime.frame();
+        grid.regions.push(crate::wire::HitRegion {
+            window: id,
+            x: clip.x as u16,
+            y: clip.y as u16,
+            width: clip.width as u16,
+            height: clip.height as u16,
+            source_x: (clip.x - content.x) as u16,
+            source_y: (clip.y - content.y) as u16,
+        });
+        let (assets, placements) = job.runtime.image_layers(&frame, content, clip, id.0);
+        let used: usize = grid.image_assets.iter().map(|a| a.png.len()).sum();
+        if used + assets.iter().map(|a| a.png.len()).sum::<usize>() <= 4 * 1024 * 1024 {
+            grid.image_assets.extend(assets);
+            grid.image_placements.extend(placements);
+        }
+        for y in clip.y..clip.y + clip.height {
+            for x in clip.x..clip.x + clip.width {
+                let row = (y - content.y) as usize;
+                let col = (x - content.x) as usize;
+                let mut cell = if row < frame.rows && col < frame.columns {
+                    Cell::from_runtime(frame.cell(row, col))
+                } else {
+                    Cell::blank()
+                };
+                if (cell.spacer && x == clip.x) || (cell.wide && x + 1 >= clip.x + clip.width) {
+                    cell = Cell::blank();
+                }
+                grid.cells[y as usize * usize::from(grid.width) + x as usize] = cell;
+            }
+        }
+        if focused && job.exited.is_none() {
+            let modes = job.runtime.mode();
+            grid.mode = u32::from(modes.contains(TermMode::APP_CURSOR))
+                | u32::from(modes.contains(TermMode::BRACKETED_PASTE)) << 1
+                | u32::from(modes.intersects(
+                    TermMode::MOUSE_REPORT_CLICK | TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION,
+                )) << 2
+                | u32::from(modes.contains(TermMode::SGR_MOUSE)) << 3;
+            if self.copy.is_none() {
+                if let Some((row, col)) = frame.cursor {
+                    let x = content.x + col as i32;
+                    let y = content.y + row as i32;
+                    if clip.contains(x, y) {
+                        grid.cursor = Some((x as u16, y as u16));
+                    }
+                }
+            }
+        }
+    }
     pub fn compose(&mut self) -> Grid {
         let mut tiles = self.motion.present(Instant::now());
+        let copy_popup = self.copy.filter(|id| self.popups.contains_key(id));
         if let Some(id) = self.copy {
-            if let Some(workspace) = self.owner(id) {
+            if copy_popup.is_some() {
+                tiles.clear();
+            } else if let Some(workspace) = self.owner(id) {
                 let column = self
                     .model
                     .workspaces
@@ -1273,7 +1666,7 @@ impl Session {
                 .collect(),
             cursor: None,
             mode: 0,
-            focused: self.copy.or_else(|| self.model.focused_window()),
+            focused: self.copy.or_else(|| self.effective_focused()),
             scrollback: self.copy,
             history_available: self.copy.is_some(),
             regions: vec![],
@@ -1299,7 +1692,6 @@ impl Session {
             let Some(job) = self.jobs.get(&tile.window) else {
                 continue;
             };
-            let frame = job.runtime.frame();
             let content = self.layout.chrome.content(tile.rect);
             let clip = content
                 .intersection(tile.clip)
@@ -1309,60 +1701,8 @@ impl Session {
                     i32::from(grid.width),
                     i32::from(grid.height) - i32::from(grid.height > 2),
                 ));
-            if clip.width > 0 && clip.height > 0 {
-                grid.regions.push(crate::wire::HitRegion {
-                    window: tile.window,
-                    x: clip.x as u16,
-                    y: clip.y as u16,
-                    width: clip.width as u16,
-                    height: clip.height as u16,
-                    source_x: (clip.x - content.x) as u16,
-                    source_y: (clip.y - content.y) as u16,
-                });
-            }
-            let (assets, placements) =
-                job.runtime
-                    .image_layers(&frame, content, clip, tile.window.0);
-            let used: usize = grid.image_assets.iter().map(|a| a.png.len()).sum();
-            if used + assets.iter().map(|a| a.png.len()).sum::<usize>() <= 4 * 1024 * 1024 {
-                grid.image_assets.extend(assets);
-                grid.image_placements.extend(placements);
-            }
-            for y in clip.y..clip.y + clip.height {
-                for x in clip.x..clip.x + clip.width {
-                    let row = (y - content.y) as usize;
-                    let col = (x - content.x) as usize;
-                    let mut cell = if row < frame.rows && col < frame.columns {
-                        Cell::from_runtime(frame.cell(row, col))
-                    } else {
-                        Cell::blank()
-                    };
-                    if (cell.spacer && x == clip.x) || (cell.wide && x + 1 >= clip.x + clip.width) {
-                        cell = Cell::blank();
-                    }
-                    grid.cells[y as usize * usize::from(grid.width) + x as usize] = cell;
-                }
-            }
-            if Some(tile.window) == grid.focused {
-                let modes = job.runtime.mode();
-                grid.mode = u32::from(modes.contains(TermMode::APP_CURSOR))
-                    | u32::from(modes.contains(TermMode::BRACKETED_PASTE)) << 1
-                    | u32::from(modes.intersects(
-                        TermMode::MOUSE_REPORT_CLICK
-                            | TermMode::MOUSE_DRAG
-                            | TermMode::MOUSE_MOTION,
-                    )) << 2
-                    | u32::from(modes.contains(TermMode::SGR_MOUSE)) << 3;
-                if self.copy.is_none() {
-                    if let Some((row, col)) = frame.cursor {
-                        let x = content.x + col as i32;
-                        let y = content.y + row as i32;
-                        if clip.contains(x, y) {
-                            grid.cursor = Some((x as u16, y as u16));
-                        }
-                    }
-                }
-            }
+            let focused = Some(tile.window) == grid.focused;
+            self.render_job(&mut grid, tile.window, job, content, clip, focused);
         }
         if self.layout.chrome == Chrome::Framed {
             for tile in &tiles {
@@ -1431,6 +1771,68 @@ impl Session {
                 }
             }
         }
+        if let Some(id) = copy_popup {
+            let rect = layout::Rect::new(0, 1, i32::from(self.size.0), i32::from(self.size.1) - 1);
+            let content = self.layout.chrome.content(rect);
+            let clip = content.intersection(rect).intersection(layout::Rect::new(
+                0,
+                i32::from(grid.height > 2),
+                i32::from(grid.width),
+                i32::from(grid.height) - i32::from(grid.height > 2),
+            ));
+            if let Some(job) = self.jobs.get(&id) {
+                self.render_job(&mut grid, id, job, content, clip, true);
+            }
+        } else if self.copy.is_none() {
+            let bounds = popup_bounds(self.size, &self.config);
+            let order = self.popup_order.clone();
+            for id in order {
+                let (Some(popup), Some(job)) = (self.popups.get(&id), self.jobs.get(&id)) else {
+                    continue;
+                };
+                let rect = popup_rect(popup.geometry, bounds);
+                grid.image_placements.retain(|placement| {
+                    let placed = layout::Rect::new(
+                        i32::from(placement.x),
+                        i32::from(placement.y),
+                        i32::from(placement.columns),
+                        i32::from(placement.rows),
+                    );
+                    placed.intersection(rect).width == 0 || placed.intersection(rect).height == 0
+                });
+                let active = self.active_popup() == Some(id);
+                let content = Chrome::Framed.content(rect);
+                let clip = content.intersection(layout::Rect::new(
+                    0,
+                    0,
+                    i32::from(grid.width),
+                    i32::from(grid.height),
+                ));
+                self.render_job(&mut grid, id, job, content, clip, active);
+                let title = format!(
+                    " {} t{} {}{} ",
+                    if active { "*" } else { " " },
+                    id.0,
+                    if job.title.ends_with("sh") {
+                        job.title.as_str()
+                    } else {
+                        job.runtime.title().unwrap_or(&job.title)
+                    },
+                    job.exited
+                        .as_deref()
+                        .map(|status| format!(" [exit {status}]"))
+                        .unwrap_or_default()
+                );
+                draw_popup_frame(
+                    &mut grid,
+                    rect,
+                    active,
+                    &title,
+                    self.config.ascii,
+                    (&focus, &text, &bg),
+                );
+            }
+        }
         let titles: Vec<_> = self
             .windows()
             .map(|id| crate::ui::Terminal {
@@ -1454,9 +1856,83 @@ impl Session {
             );
             crate::ui::text(&mut grid, (0, 0), self.size.0, &label, &focus, &bg, true);
         }
+        let used: std::collections::BTreeSet<u64> =
+            grid.image_placements.iter().map(|p| p.id).collect();
+        grid.image_assets.retain(|a| used.contains(&a.id));
         grid
     }
 }
+fn draw_popup_frame(
+    grid: &mut Grid,
+    rect: layout::Rect,
+    active: bool,
+    title: &str,
+    ascii: bool,
+    colors: (&Paint, &Paint, &Paint),
+) {
+    let (focus, text, bg) = colors;
+    if rect.width < 4 || rect.height < 4 {
+        return;
+    }
+    let clip = rect.intersection(layout::Rect::new(
+        0,
+        0,
+        i32::from(grid.width),
+        i32::from(grid.height),
+    ));
+    let ink = if active { focus } else { text };
+    let (horizontal, vertical, tl, tr, bl, br) = if ascii {
+        ('-', '|', '+', '+', '+', '+')
+    } else if active {
+        ('━', '┃', '╭', '╮', '╰', '╯')
+    } else {
+        ('─', '│', '╭', '╮', '╰', '╯')
+    };
+    let mut put = |x: i32, y: i32, character: char| {
+        if clip.contains(x, y) {
+            let cell = &mut grid.cells[y as usize * usize::from(grid.width) + x as usize];
+            cell.text = if ascii && !character.is_ascii() {
+                '?'
+            } else {
+                character
+            }
+            .to_string();
+            cell.fg = ink.clone();
+            cell.bg = bg.clone();
+            cell.attrs = 0;
+            cell.wide = false;
+            cell.spacer = false;
+        }
+    };
+    for x in rect.x..rect.x + rect.width {
+        put(x, rect.y, horizontal);
+        put(x, rect.y + rect.height - 1, horizontal);
+    }
+    for y in rect.y..rect.y + rect.height {
+        put(rect.x, y, vertical);
+        put(rect.x + rect.width - 1, y, vertical);
+    }
+    put(rect.x, rect.y, tl);
+    put(rect.x + rect.width - 1, rect.y, tr);
+    put(rect.x, rect.y + rect.height - 1, bl);
+    put(rect.x + rect.width - 1, rect.y + rect.height - 1, br);
+    for (index, character) in title
+        .chars()
+        .take(rect.width.saturating_sub(4) as usize)
+        .enumerate()
+    {
+        put(
+            rect.x + 2 + index as i32,
+            rect.y,
+            if character.is_ascii() && !character.is_control() {
+                character
+            } else {
+                '?'
+            },
+        );
+    }
+}
+
 fn grid_text(grid: &Grid) -> String {
     let width = usize::from(grid.width);
     let lines: Vec<_> = grid
@@ -1483,6 +1959,47 @@ fn shell_arguments(shell: &str) -> Vec<&'static str> {
         vec!["-l", "--init-command", "function fish_greeting; end"]
     } else {
         vec!["-l"]
+    }
+}
+
+fn popup_bounds(size: (u16, u16), config: &Config) -> layout::Rect {
+    let sidebar = i32::from(crate::ui::sidebar_width(config, size.0, size.1));
+    let footer = i32::from(crate::ui::footer_height(config, size.1));
+    let top = i32::from(size.1 > 2);
+    let width = (i32::from(size.0) - sidebar).max(2);
+    let height = (i32::from(size.1) - top - footer).max(1);
+    layout::Rect::new(sidebar, top, width, height)
+}
+fn popup_measure(measure: PopupMeasure, total: i32) -> i32 {
+    match measure {
+        PopupMeasure::Cells(n) => i32::from(n),
+        PopupMeasure::Percent(n) => (total * i32::from(n) / 100).max(1),
+    }
+}
+fn popup_rect(geometry: PopupGeometry, bounds: layout::Rect) -> layout::Rect {
+    let width = popup_measure(geometry.width, bounds.width).clamp(2, bounds.width.max(2));
+    let height = popup_measure(geometry.height, bounds.height).clamp(1, bounds.height.max(1));
+    let x = geometry
+        .x
+        .map(|value| popup_measure(value, bounds.width))
+        .unwrap_or((bounds.width - width) / 2)
+        .clamp(0, (bounds.width - width).max(0));
+    let y = geometry
+        .y
+        .map(|value| popup_measure(value, bounds.height))
+        .unwrap_or((bounds.height - height) / 2)
+        .clamp(0, (bounds.height - height).max(0));
+    layout::Rect::new(bounds.x + x, bounds.y + y, width, height)
+}
+fn parse_popup_measure(value: &str) -> Result<PopupMeasure> {
+    if let Some(percent) = value.strip_suffix('%') {
+        let n: u16 = percent.parse().context("invalid popup percentage")?;
+        ensure!((1..=100).contains(&n), "popup percentage must be 1..100");
+        Ok(PopupMeasure::Percent(n))
+    } else {
+        let n: u16 = value.parse().context("invalid popup size")?;
+        ensure!((1..=400).contains(&n), "popup cells must be 1..400");
+        Ok(PopupMeasure::Cells(n))
     }
 }
 
@@ -1660,6 +2177,43 @@ mod attention_tests {
         );
         session.acknowledge(&[first])?;
         assert!(session.acknowledge(&[WindowId(999)]).is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn popup_geometry_floats_and_clamps_to_narrow_bounds() -> Result<()> {
+        let bounds = layout::Rect::new(0, 1, 80, 22);
+        let rect = popup_rect(PopupGeometry::default(), bounds);
+        assert_eq!(rect, layout::Rect::new(16, 4, 48, 15));
+        let explicit = PopupGeometry {
+            width: parse_popup_measure("40")?,
+            height: parse_popup_measure("10")?,
+            x: Some(parse_popup_measure("5")?),
+            y: Some(parse_popup_measure("2")?),
+        };
+        assert_eq!(
+            popup_rect(explicit, bounds),
+            layout::Rect::new(5, 3, 40, 10)
+        );
+        let narrow = layout::Rect::new(0, 1, 24, 6);
+        let clamped = popup_rect(
+            PopupGeometry {
+                width: PopupMeasure::Cells(50),
+                height: PopupMeasure::Cells(20),
+                x: Some(PopupMeasure::Cells(30)),
+                y: Some(PopupMeasure::Cells(30)),
+            },
+            narrow,
+        );
+        assert_eq!(clamped, narrow);
+        assert!(parse_popup_measure("0").is_err());
+        assert!(parse_popup_measure("101%").is_err());
+        assert!(parse_popup_measure("wide").is_err());
         Ok(())
     }
 }

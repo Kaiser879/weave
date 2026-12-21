@@ -36,6 +36,8 @@ macro_rules! actions {
 use Operation::{Appearance as A, Layout as L, Open as O};
 actions![
     ("spawn", "New terminal", "n", L(Action::Spawn)),
+    ("popup", "Open popup", "e", L(Action::Popup)),
+    ("dismiss-popup", "Close popup", "E", L(Action::DismissPopup)),
     ("close", "Close window", "x", L(Action::Close)),
     ("left", "Previous column", "h", L(Action::Column(-1))),
     ("right", "Next column", "l", L(Action::Column(1))),

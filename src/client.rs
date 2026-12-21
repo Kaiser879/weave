@@ -41,6 +41,9 @@ weave workspace hide NAME | focus NAME | move NAME left|right
 weave workspace present NAME tiled|focused | width NAME auto|1/2
 weave workspace delete NAME [--terminate]
 weave window spawn [--workspace NAME] [--cwd PATH] -- PROGRAM [ARGS...]
+weave popup open [--width N|N%] [--height N|N%] [--x N|N%] [--y N|N%]
+                 [--persistent] [--cwd PATH] [-- PROGRAM [ARGS...]]
+weave popup list | popup close [--window tID] [--force]
 weave window list | focus tID | hide [--window tID] | show tID
 weave window move tID WORKSPACE [--follow]
 weave window start [--window tID] [--cwd PATH]
@@ -120,8 +123,9 @@ pub fn cli(args: &[String]) -> Result<()> {
     } else {
         None
     };
-    if args.first().is_some_and(|s| s == "window")
+    if (args.first().is_some_and(|s| s == "window")
         && args.get(1).is_some_and(|s| s == "spawn" || s == "start")
+        || args.first().is_some_and(|s| s == "popup") && args.get(1).is_some_and(|s| s == "open"))
         && !args
             .iter()
             .take_while(|s| s.as_str() != "--")
@@ -169,7 +173,7 @@ pub fn cli(args: &[String]) -> Result<()> {
         "wait" => wait(&args),
         "events" => events(&args),
         "list" | "end" | "shutdown" | "info" | "exits" | "workspace" | "window" | "column"
-        | "view" | "scroll" | "live" | "action" | "attention" | "status" => {
+        | "view" | "scroll" | "live" | "action" | "attention" | "status" | "popup" => {
             let value = command(session, origin, args)?;
             println!("{}", serde_json::to_string_pretty(&value)?);
             Ok(())
@@ -811,7 +815,7 @@ fn interactive(name: &str, takeover: bool) -> Result<()> {
                             _ => continue,
                         };
                         if let Some(region) = grid.as_ref().and_then(|g| {
-                            g.regions.iter().find(|r| {
+                            g.regions.iter().rev().find(|r| {
                                 mouse.column >= r.x
                                     && mouse.row >= r.y
                                     && mouse.column - r.x < r.width

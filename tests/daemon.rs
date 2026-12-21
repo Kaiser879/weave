@@ -64,3 +64,21 @@ fn status_attention_and_process_identity() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn popup_geometry_input_images_lifetimes_and_focus() {
+    let output = Command::new("python3")
+        .args([
+            "scripts/verify_popups.py",
+            "--binary",
+            env!("CARGO_BIN_EXE_weave"),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

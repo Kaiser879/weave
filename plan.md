@@ -94,9 +94,9 @@ The isolated `verify_attention.py` check and Rust suite cover reporting, sidebar
 indicators, navigation, acknowledgement, status clearing, validation errors, and
 exit-event process identity.
 
-## 5. Terminal popups
+## M5. Terminal popups
 
-Status: pending. Depends on phases 1 and 3.
+Status: complete. Depends on phases 1 and 3.
 
 - Add daemon-owned popup PTYs with floating geometry, separate from normal tiling membership.
 - Reuse terminal rendering, input guards, images, and process cleanup.
@@ -104,6 +104,16 @@ Status: pending. Depends on phases 1 and 3.
 
 Acceptance: opening a popup does not resize tiled applications. Verify keyboard, mouse,
 paste, image clipping, narrow views, resize, process exit, detach, and focus restoration.
+
+Popups are daemon-owned floating PTYs addressed by stable `tN` IDs but excluded from
+tiling membership, sidebar rows, layout recovery and `window list`. Geometry accepts
+cells or percentages and clamps to the content area. The renderer reuses terminal
+frames, cursor/mode propagation, mouse regions, paste routing, copy-mode guards,
+history and image clipping. Transient popups dismiss on process exit; persistent
+popups retain their final frame and exit status until explicit dismissal. Focus
+restores to the previous popup or tiled window, and popups survive detach/reattach.
+The isolated `verify_popups.py` script covers 25 checks for these behaviors, including
+exit-event process identity and unchanged tiled sizes.
 
 ## M6. Layout recovery
 

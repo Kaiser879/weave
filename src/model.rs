@@ -153,6 +153,8 @@ pub enum Action {
     HideWorkspace,
     Attention(i32),
     Acknowledge,
+    Popup,
+    DismissPopup,
 }
 
 impl Model {

@@ -58,7 +58,8 @@ after `--` are passed directly, without an implicit shell.
 
 | Prefix binding | Action |
 | --- | --- |
-| n / x | New login shell / close focused terminal job |
+| n / x | New login shell / close focused terminal or popup |
+| e / E | Open transient popup / close focused popup |
 | h l / j k | Focus column / window in stack |
 | H L | Previous / next displayed workspace |
 | comma / period | Consume right neighbor into stack / expel window |
@@ -227,6 +228,33 @@ Silence does not imply completion.
 Prefix actions `!` (next attention), `@` (previous attention), and `A` (acknowledge)
 are configurable under the action names `next-attention`, `previous-attention`, and
 `acknowledge`.
+
+## Popups
+
+Open a daemon-owned floating terminal without changing tiling membership:
+
+```sh
+weave popup open --width 60% --height 70%
+weave popup open --width 50 --height 14 -- sh -c 'echo ready; exec sh'
+weave popup open --persistent -- python3 script.py
+weave popup list
+weave popup close --window t7
+weave popup close --force
+```
+
+Geometry accepts cells or percentages; without `--x` and `--y` the popup is
+centered in the content area. Popup PTYs render through the same terminal,
+input guards, mouse, paste, history and image pipeline as tiled windows.
+Opening or dismissing a popup does not resize tiled applications. Narrow views
+and terminal resizes clamp the popup and resize its PTY.
+
+A transient popup is the default and dismisses automatically when its process
+exits. A persistent popup remains visible with its final frame and exit status
+until explicitly dismissed. Dismissal restores the previous focus, including
+across a stack of popups. Popups survive client detach and reattach, but layout
+recovery does not restore them. Prefix+e opens a transient popup and Prefix+E
+dismisses the focused popup; both actions are configurable as `popup` and
+`dismiss-popup`. Focusing a tiled window or workspace dismisses open popups.
 
 ## Recover a layout
 

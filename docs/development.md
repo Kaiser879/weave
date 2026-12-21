@@ -104,4 +104,5 @@ python3 scripts/verify_keybindings.py --binary target/debug/weave
 python3 scripts/verify_history.py --binary target/debug/weave
 python3 scripts/verify_api.py --binary target/debug/weave
 python3 scripts/verify_attention.py --binary target/debug/weave
+python3 scripts/verify_popups.py --binary target/debug/weave
 ```
